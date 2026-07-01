@@ -1,7 +1,9 @@
 #include "ImageDrawNode.hpp"
+#include "cuda_kernels/cuda_tools/MixMemory.h"
 #include "utils/TimeTicker.h"
-#include <opencv2/opencv.hpp>
+#include <algorithm>
 #include <tuple>
+#include <vector>
 namespace Node {
 
 std::tuple<uint8_t, uint8_t, uint8_t> hsv2bgr(float h, float s, float v) {
@@ -58,59 +60,74 @@ std::tuple<uint8_t, uint8_t, uint8_t> random_color(int id) {
     return hsv2bgr(h_plane, s_plane, 1);
 }
 
+ImageDrawNode::~ImageDrawNode() {
+    if (m_cuosd)
+        cuosd_context_destroy(m_cuosd);
+    if (m_stream)
+        cudaStreamDestroy(m_stream);
+}
+
 Data::BaseData::ptr ImageDrawNode::handle_data(Data::BaseData::ptr data) {
     TimeTicker();
-    auto image = data->MAT_IMAGE;
-    //    auto box_array = data->Get<DETECTBOX_FUTURE_TYPE>(DETECTBOX_FUTURE).get();
+    if (!data->GPU_NV12)
+        return data;
+    int      w      = data->FRAME_WIDTH;
+    int      h      = data->FRAME_HEIGHT;
+    uint8_t *y_gpu  = (uint8_t *)data->GPU_NV12->gpu();
+    uint8_t *uv_gpu = y_gpu + (size_t)w * h;
 
-//    // 图像最多等待120ms
-//    auto status =
-//        data->Get<DETECTBOX_FUTURE_TYPE>(DETECTBOX_FUTURE).wait_for(std::chrono::milliseconds(300));
-//    if (status == std::future_status::timeout) {
-//        printf("ImageDrawNode: %s wait for future timeout\n", getName().c_str());
-//        return nullptr;
-//    }
-//    ErrorL << data->FRAME_INDEX;
-    auto box_array = data->DETECTBOX_FUTURE.get();
+    DetectBoxArray box_array;
+    try {
+        box_array = data->DETECTBOX_FUTURE.get();
+    } catch (...) {
+        // stop_accepting() 销毁 promise 时抛 broken_promise，跳过绘框
+    }
+
+    if (!m_cuosd) {
+        m_cuosd = cuosd_context_create();
+        cuosd_set_text_backend(m_cuosd, cuOSDTextBackend::StbTrueType);
+    }
+    if (!m_stream)
+        cudaStreamCreate(&m_stream);
+
+    // mask 的 GPU 缓冲需存活到 cuosd_apply 之后
+    std::vector<std::shared_ptr<CUDA::MixMemory>> mask_keep;
+
     for (auto &obj : box_array) {
         uint8_t b, g, r;
         std::tie(b, g, r) = random_color(obj.class_label);
-        cv::rectangle(image, cv::Point(obj.left, obj.top), cv::Point(obj.right, obj.bottom),
-                      cv::Scalar(b, g, r), 2);
-        cv::putText(image, obj.class_name, cv::Point(obj.left, obj.top - 5),
-                    cv::FONT_HERSHEY_COMPLEX, 0.5, cv::Scalar(b, g, r), 1);
+        cuOSDColor color{r, g, b, 255};  // NV12 下用 RGB 指定颜色，cuOSD 内部转 YUV
+        int        l  = (int)obj.left;
+        int        t  = (int)obj.top;
+        int        rr = (int)obj.right;
+        int        bb = (int)obj.bottom;
+        cuosd_draw_rectangle(m_cuosd, l, t, rr, bb, 2, color);
+        cuosd_draw_text(m_cuosd, obj.class_name.c_str(), 16, m_font.c_str(), l, std::max(0, t - 22),
+                        color);
 
-        //        printf("class_name: %s, confidence: %f, left: %f, top: %f, right: %f, bottom:
-        //        %f\n",
-        //               obj.class_name.c_str(), obj.confidence, obj.left, obj.top, obj.right,
-        //               obj.bottom);
-
-        if (obj.mask.empty())
-            continue;
-
-        // 判断是否越界
-        if (obj.left < 0 || obj.right < 0 || obj.top < 0 || obj.bottom < 0)
-            continue;
-        if (obj.left > image.cols || obj.right > image.cols || obj.top > image.rows ||
-            obj.bottom > image.rows)
-            continue;
-        // 转为三通道图像并赋予随机颜色
-        cv::cvtColor(obj.mask, obj.mask, cv::COLOR_GRAY2BGR);
-        // 阈值化
-        cv::threshold(obj.mask, obj.mask, 100, 255, cv::THRESH_BINARY);
-        cv::Vec3b color = cv::Vec3b(b, g, r);
-        // 将掩码中的255像素赋予随机颜色
-        obj.mask.setTo(color, obj.mask == cv::Vec3b(255, 255, 255));
-        // 将掩码缩放到原图像大小
-        cv::Mat resize_mask;
-        cv::resize(obj.mask, resize_mask, cv::Size(obj.right - obj.left, obj.bottom - obj.top));
-        // 获取原始图像的ROI
-        cv::Mat imageROI =
-            image(cv::Rect(obj.left, obj.top, obj.right - obj.left, obj.bottom - obj.top));
-        //        cv::imwrite("mask.jpg", obj.mask);
-        // 将掩码叠加到ROI上
-        cv::addWeighted(imageROI, 1, resize_mask, 0.8, 1, imageROI);
+        // 分割 mask（YOLO detect 用不到；分割模型走此分支）
+        if (!obj.mask.empty() && l >= 0 && t >= 0 && rr <= w && bb <= h && rr > l && bb > t) {
+            int mw = obj.mask_width, mh = obj.mask_height;
+            // 8bit mask → float，上传 GPU 给 cuOSD 的 segmentmask
+            std::vector<float> maskf((size_t)mw * mh);
+            for (size_t i = 0; i < maskf.size(); ++i)
+                maskf[i] = (float)obj.mask[i];
+            size_t msz   = maskf.size() * sizeof(float);
+            auto   mmem  = std::make_shared<CUDA::MixMemory>();
+            float *d_seg = (float *)mmem->gpu(msz);
+            cudaMemcpy(d_seg, maskf.data(), msz, cudaMemcpyHostToDevice);
+            cuOSDColor seg_color{r, g, b, 128};
+            // 注意：decode_single_mask 输出二值掩码(0/1)，阈值用 0.5；若用 127 会把所有
+            // 前景像素(=1)过滤掉，mask 一片都画不出来。
+            cuosd_draw_segmentmask(m_cuosd, l, t, rr, bb, 1, d_seg, mw, mh, 0.5f, color, seg_color);
+            mask_keep.push_back(mmem);
+        }
     }
+
+    // 一次性把所有元素绘制到 GPU 上的 NV12 帧
+    cuosd_apply(m_cuosd, y_gpu, uv_gpu, w, w /*stride*/, h, cuOSDImageFormat::PitchLinearNV12,
+                m_stream, true);
+    cudaStreamSynchronize(m_stream);  // 绘制完成后再交给下游编码节点
     return data;
 }
 

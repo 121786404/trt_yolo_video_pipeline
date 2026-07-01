@@ -23,8 +23,7 @@ FFmpegPusherRecorderNode::FFmpegPusherRecorderNode(std::string name,
                                                    int         to_height,
                                                    int         to_format,
                                                    int         fps,
-                                                   int         bitrate,
-                                                   bool        use_hw)
+                                                   int         bitrate)
     : FFmpegOutputNode(std::move(name),
                        std::move(open_source),
                        from_width,
@@ -34,8 +33,7 @@ FFmpegPusherRecorderNode::FFmpegPusherRecorderNode(std::string name,
                        to_height,
                        to_format,
                        fps,
-                       bitrate,
-                       use_hw) {
+                       bitrate) {
     auto recode_handle_cb = [this](Data::BaseData::ptr data) {
         auto record_data = std::dynamic_pointer_cast<Data::ControlData>(data);
         if (record_data->get_control_type() == Data::ControlType::IMAGE_RECORD) {
@@ -59,15 +57,14 @@ FFmpegPusherRecorderNode::FFmpegPusherRecorderNode(std::string name,
 }
 
 Data::BaseData::ptr FFmpegPusherRecorderNode::handle_data(Data::BaseData::ptr data) {
-    av_frame_unref(m_yuv_frame.get());
-    auto &mat_image = data->MAT_IMAGE;
-    if (!m_scaler->scale<cv::Mat, av_frame>(mat_image, m_yuv_frame)) {
-        ErrorL << "scale failed";
+#ifdef ENABLE_NVENC
+    if (!data->GPU_NV12) {
+        ErrorL << "no gpu nv12 frame";
         return nullptr;
     }
-    auto pkt         = alloc_av_packet();
-    m_yuv_frame->pts = pts++;
-    if (!m_encoder->encode(m_yuv_frame, pkt)) {
+    // NVENC 直接编码 GPU NV12 → 推流
+    auto pkt = alloc_av_packet();
+    if (!m_nvenc->encode_gpu_nv12(data->GPU_NV12->gpu(), pkt)) {
         ErrorL << "encode failed";
         return nullptr;
     }
@@ -75,14 +72,10 @@ Data::BaseData::ptr FFmpegPusherRecorderNode::handle_data(Data::BaseData::ptr da
         ErrorL << "write packet failed";
         return nullptr;
     }
-
+    // 编码后的包存入 data，供下游 record task 复用
     auto new_packet = alloc_av_packet_with(pkt.get());
     data->AV_PACKET = new_packet;
-    if (!m_enmux->write_packet(pkt)) {
-        ErrorL << "write packet failed";
-        return nullptr;
-    }
-    // pkt数据保存后存入record task
+    // 分发给录制任务
     for (auto task = m_record_task_list.begin(); task != m_record_task_list.end();) {
         if ((*task)->get_record_status() == record::RecordStatus::COMPLETED) {
             task = m_record_task_list.erase(task);
@@ -92,6 +85,10 @@ Data::BaseData::ptr FFmpegPusherRecorderNode::handle_data(Data::BaseData::ptr da
         }
     }
     return data;
+#else
+    ErrorL << "推流节点需要 ENABLE_NVENC";
+    return nullptr;
+#endif
 }
 
 }  // namespace Node

@@ -23,7 +23,9 @@ public:
      * 返回值: 申请的内存地址
      * 如果内存已经申请过, 且大小足够, 则直接返回，否则释放原有内存，重新申请
      */
-    void *gpu(size_t size);
+    // zero_init=false 跳过分配后的清零(cudaMemset)。当调用方紧接着会整块覆盖这片显存
+    // (如 NVDEC 解出的 NV12 立即被 cuMemcpy2D 写满)时，清零是纯浪费，关掉可省一次同步。
+    void *gpu(size_t size, bool zero_init = true);
     void *cpu(size_t size);
 
     void  release_gpu();
@@ -58,6 +60,14 @@ public:
 
     void reference_data(void *cpu, size_t cpu_size, void *gpu, size_t gpu_size);
 
+    // 绑定一条 stream 后，gpu()/release_gpu() 改用 cudaMallocAsync/cudaFreeAsync(默认池)：
+    //   - 流序、不做设备级同步(不会把其他 stream/实例串起来)；
+    //   - 池化复用(配合 release threshold=MAX)，每帧分配几乎零开销。
+    // stream==nullptr 时退回普通 cudaMalloc/cudaFree(安全用于跨流/无绑定 stream 的内存)。
+    void set_stream(cudaStream_t stream) {
+        stream_ = stream;
+    }
+
 private:
     void  *cpu_       = nullptr;    // cpu内存地址
     size_t cpu_size_  = 0;          // cpu内存大小
@@ -67,6 +77,9 @@ private:
     void  *gpu_       = nullptr;    // gpu内存地址
     size_t gpu_size_  = 0;          // gpu内存大小
     bool   owner_gpu_ = true;       // 是否拥有gpu内存
+
+    cudaStream_t stream_    = nullptr;  // 绑定的 stream(非空则走 async 分配)
+    bool         gpu_async_ = false;    // 当前 gpu_ 是否由 cudaMallocAsync 分配(决定如何释放)
 };
 
 }  // namespace CUDA

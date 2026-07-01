@@ -48,6 +48,8 @@ private:
     std::string              m_out_url;
     std::string              m_format_name;
     int                      m_video_stream_index = 0;
+    bool                     m_is_write_trailer   = false;  // 每实例标志，避免多路 muxer 漏写 moov
+    bool                     m_header_written     = false;  // 写头推迟到首包(extradata 就绪后)
 
     std::mutex m_mutex;
     // log

@@ -7,7 +7,6 @@
 #define VIDEOPIPELINE_DATANAMEDEFINE_H
 
 #include "ffmpeg/core/SafeAVFormat.h"
-#include <opencv2/opencv.hpp>
 #include <string>
 
 #include "cuda_kernels/cuda_tools/AffineMatrix.h"

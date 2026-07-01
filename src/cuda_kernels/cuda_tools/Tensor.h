@@ -7,9 +7,10 @@
 #define VIDEOPIPELINE_TENSOR_H
 
 #include "MixMemory.h"
+#include <cassert>
 #include <map>
 #include <memory>
-#include <opencv2/opencv.hpp>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -310,13 +311,11 @@ public:
     Tensor &set_stream(CUStream stream, bool owner = false) {
         stream_       = stream;
         stream_owner_ = owner;
+        // 同步给底层显存：让 data_ 的分配走该 stream 的 cudaMallocAsync(流序+池化)，
+        // 消除每帧 cudaMalloc/cudaFree 的设备级同步(否则多实例并行被串死)。
+        if (data_)
+            data_->set_stream(stream);
         return *this;
-    }
-
-    Tensor &set_mat(int n, const cv::Mat &image);
-    Tensor &set_norm_mat(int n, const cv::Mat &image, float mean[3], float std[3]);
-    cv::Mat at_mat(int n = 0, int c = 0) {
-        return cv::Mat(height(), width(), CV_32F, cpu<float>(n, c));
     }
 
     Tensor     &synchronize();

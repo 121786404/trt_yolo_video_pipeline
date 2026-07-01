@@ -2,6 +2,7 @@
 // Created by lijin on 2023/12/21.
 //
 
+#include <cstdint>
 #include "Tensor.h"
 #include <algorithm>
 #include <cuda_fp16.h>
@@ -9,7 +10,6 @@
 #include "cuda_tools.h"
 namespace CUDA {
 
-using namespace cv;
 using namespace std;
 
 float float16_to_float(float16 value) {
@@ -457,62 +457,6 @@ int Tensor::offset_array(size_t size, const int *index_array) const {
 
 int Tensor::offset_array(const std::vector<int> &index_array) const {
     return offset_array(index_array.size(), index_array.data());
-}
-
-Tensor &Tensor::set_norm_mat(int n, const cv::Mat &image, float mean[3], float std[3]) {
-    Assert(image.channels() == 3 && !image.empty() && type() == DataType::FP32);
-    Assert(ndims() == 4 && n < shape_[0]);
-    to_cpu(false);
-
-    int     width      = shape_[3];
-    int     height     = shape_[2];
-    float   scale      = 1 / 255.0;
-    cv::Mat inputframe = image;
-    if (inputframe.size() != cv::Size(width, height))
-        cv::resize(inputframe, inputframe, cv::Size(width, height));
-
-    if (CV_MAT_DEPTH(inputframe.type()) != CV_32F) {
-        inputframe.convertTo(inputframe, CV_32F, scale);
-    }
-
-    cv::Mat ms[3];
-    for (int c = 0; c < 3; ++c)
-        ms[c] = cv::Mat(height, width, CV_32F, cpu<float>(n, c));
-
-    split(inputframe, ms);
-    Assert((void *)ms[0].data == (void *)cpu<float>(n));
-
-    for (int c = 0; c < 3; ++c)
-        ms[c] = (ms[c] - mean[c]) / std[c];
-    return *this;
-}
-
-Tensor &Tensor::set_mat(int n, const cv::Mat &_image) {
-    cv::Mat image = _image;
-    Assert(!image.empty() && CV_MAT_DEPTH(image.type()) == CV_32F && type() == DataType::FP32);
-    std::cout << "image.channels() = " << image.channels() << std::endl;
-
-    Assert(shape_.size() == 4 && n < shape_[0] && image.channels() == shape_[1]);
-    to_cpu(false);
-
-    int width  = shape_[3];
-    int height = shape_[2];
-
-    if (image.size() != cv::Size(width, height))
-        cv::resize(image, image, cv::Size(width, height));
-
-    if (image.channels() == 1) {
-        memcpy(cpu<float>(n), image.data, width * height * sizeof(float));
-        return *this;
-    }
-
-    vector<cv::Mat> ms(image.channels());
-    for (int i = 0; i < ms.size(); ++i)
-        ms[i] = cv::Mat(height, width, CV_32F, cpu<float>(n, i));
-
-    cv::split(image, &ms[0]);
-    Assert((void *)ms[0].data == (void *)cpu<float>(n));
-    return *this;
 }
 
 bool Tensor::save_to_file(const std::string &file) const {

@@ -1,4 +1,5 @@
 
+#include <cstdint>
 #include "ilogger.hpp"
 #include <algorithm>
 #include <atomic>
@@ -124,19 +125,20 @@ std::tuple<uint8_t, uint8_t, uint8_t> random_color(int id) {
 }
 
 string date_now() {
-    char time_string[20];
+    char time_string[32];
     __GetTimeBlock;
 
-    sprintf(time_string, "%04d-%02d-%02d", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+    snprintf(time_string, sizeof(time_string), "%04d-%02d-%02d",
+             t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
     return time_string;
 }
 
 string time_now() {
-    char time_string[20];
+    char time_string[32];
     __GetTimeBlock;
 
-    sprintf(time_string, "%04d-%02d-%02d %02d:%02d:%02d", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
-            t.tm_hour, t.tm_min, t.tm_sec);
+    snprintf(time_string, sizeof(time_string), "%04d-%02d-%02d %02d:%02d:%02d",
+             t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec);
     return time_string;
 }
 

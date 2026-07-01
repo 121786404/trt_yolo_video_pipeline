@@ -49,13 +49,18 @@ public:
     /**
      * @brief 停止所有的节点线程
      */
-    void Stop();
+    virtual void Stop();
 
     /**
      * @brief 初始化内部节点和连接关系
      * @return 是否初始化成功
      */
     virtual bool Init() = 0;
+
+    /**
+     * @brief 阻塞直到所有节点线程退出（输入文件结束后自动返回）
+     */
+    void Wait();
 
 private:
 protected:

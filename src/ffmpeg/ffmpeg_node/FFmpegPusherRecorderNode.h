@@ -8,7 +8,6 @@
 #include "FFmpegOutputNode.h"
 #include "ffmpeg/core/Encoder.h"
 #include "ffmpeg/core/Enmuxer.h"
-#include "ffmpeg/core/Scaler.h"
 #include "ffmpeg/record/RecordTask.h"
 #include "graph/core/node/ProcessNode.h"
 
@@ -31,8 +30,7 @@ public:
                                       int         to_height,
                                       int         to_format,
                                       int         fps     = 25,
-                                      int         bitrate = 1024 * 1024 * 2,
-                                      bool        use_hw  = false);
+                                      int         bitrate = 1024 * 1024 * 2);
 
     ~FFmpegPusherRecorderNode();
 

@@ -17,6 +17,14 @@ public:
 public:
     virtual Data::BaseData::ptr commit(const Data::BaseData::ptr &data) = 0;
 
+    // 停止接收新帧：唤醒所有卡在 Push(BLOCK) 的线程，阻止后续 commit() 入队。
+    // 在 pipeline 析构时调用，防止 trt_node worker 因推理队列满而永久阻塞。
+    virtual void stop_accepting() {}
+
+    // 完全停止：先 stop_accepting()，再停止推理线程并等待退出。
+    // Pipeline::Wait() 调用，确保推理线程在析构前已退出，否则 ~InferInstance() 会挂死。
+    virtual void stop() { stop_accepting(); }
+
     std::vector<Data::BaseData::ptr> commits(const std::vector<Data::BaseData::ptr> &batch_data) {
         std::vector<Data::BaseData::ptr> results;
         results.reserve(batch_data.size());

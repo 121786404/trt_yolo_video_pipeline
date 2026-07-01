@@ -26,17 +26,18 @@ public:
             INFO("NVInfer: %s", msg);
         } else if (severity == Severity::kINFO) {
             INFO("NVInfer: %s", msg);
-        } else {
-            INFO("%s", msg);
         }
+        // kVERBOSE 丢弃：IxRT 运行时会按 kVERBOSE 对每个算子打 "ExecuteSequence Running operator ..."，
+        // 多路推理时刷爆日志并显著拖慢吞吐，这里不再转发。
     }
 };
 static __native_nvinfer_logger gLogger;
 
+// TensorRT 10 移除了 ->destroy()，所有接口对象改为直接 delete 释放
 template <typename _T>
 static void destroy_nvidia_pointer(_T *ptr) {
     if (ptr)
-        ptr->destroy();
+        delete ptr;
 }
 
 class EngineContext {

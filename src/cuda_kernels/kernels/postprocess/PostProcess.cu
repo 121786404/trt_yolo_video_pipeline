@@ -409,4 +409,121 @@ void decode_single_mask(float          left,
         out_width, out_height));
 }
 
+
+/////////////////////////////////////////////////// yolov8 批量后处理(blockIdx.z = 图索引)
+
+static __global__ void decode_kernel_v8_trans_batch(float *predict_base,
+                                                    int    num_bboxes,
+                                                    int    num_classes,
+                                                    int    output_cdim,
+                                                    float  confidence_threshold,
+                                                    float *affine_base,
+                                                    float *parray_base,
+                                                    int    MAX_IMAGE_BOXES) {
+    int ibatch   = blockIdx.z;
+    int position = blockDim.x * blockIdx.x + threadIdx.x;
+    if (position >= num_bboxes)
+        return;
+
+    int    stride               = 32 + MAX_IMAGE_BOXES * NUM_BOX_ELEMENT;
+    float *predict              = predict_base + (size_t)ibatch * num_bboxes * output_cdim;
+    float *invert_affine_matrix = affine_base + (size_t)ibatch * 6;
+    float *parray               = parray_base + (size_t)ibatch * stride;
+
+    float *pitem            = predict + output_cdim * position;
+    float *class_confidence = pitem + 4;
+    float  confidence       = *class_confidence++;
+    int    label            = 0;
+    for (int i = 1; i < num_classes; ++i, ++class_confidence) {
+        if (*class_confidence > confidence) {
+            confidence = *class_confidence;
+            label      = i;
+        }
+    }
+    if (confidence < confidence_threshold)
+        return;
+
+    int index = atomicAdd(parray, 1);
+    if (index >= MAX_IMAGE_BOXES)
+        return;
+
+    float cx     = *pitem++;
+    float cy     = *pitem++;
+    float width  = *pitem++;
+    float height = *pitem++;
+    float left   = cx - width * 0.5f;
+    float top    = cy - height * 0.5f;
+    float right  = cx + width * 0.5f;
+    float bottom = cy + height * 0.5f;
+    affine_project(invert_affine_matrix, left, top, &left, &top);
+    affine_project(invert_affine_matrix, right, bottom, &right, &bottom);
+
+    float *pout_item = parray + 1 + index * NUM_BOX_ELEMENT;
+    *pout_item++     = left;
+    *pout_item++     = top;
+    *pout_item++     = right;
+    *pout_item++     = bottom;
+    *pout_item++     = confidence;
+    *pout_item++     = label;
+    *pout_item++     = 1;
+    *pout_item++     = position;
+}
+
+static __global__ void nms_kernel_batch(float *bboxes_base, int max_objects, float threshold) {
+    int    ibatch   = blockIdx.z;
+    int    stride   = 32 + max_objects * NUM_BOX_ELEMENT;
+    float *bboxes   = bboxes_base + (size_t)ibatch * stride;
+    int    position = (blockDim.x * blockIdx.x + threadIdx.x);
+    int    count    = min((int)*bboxes, max_objects);
+    if (position >= count)
+        return;
+
+    float *pcurrent = bboxes + 1 + position * NUM_BOX_ELEMENT;
+    for (int i = 0; i < count; ++i) {
+        float *pitem = bboxes + 1 + i * NUM_BOX_ELEMENT;
+        if (i == position || pcurrent[5] != pitem[5])
+            continue;
+        if (pitem[4] >= pcurrent[4]) {
+            if (pitem[4] == pcurrent[4] && i < position)
+                continue;
+            float iou = box_iou(pcurrent[0], pcurrent[1], pcurrent[2], pcurrent[3], pitem[0],
+                                pitem[1], pitem[2], pitem[3]);
+            if (iou > threshold) {
+                pcurrent[6] = 0;
+                return;
+            }
+        }
+    }
+}
+
+void decode_detect_yolov8_batch_invoker(float       *predict_base,
+                                        int          batch_size,
+                                        int          num_bboxes,
+                                        int          num_classes,
+                                        int          output_cdim,
+                                        float        confidence_threshold,
+                                        float       *affine_base,
+                                        float       *parray_base,
+                                        int          MAX_IMAGE_BOXES,
+                                        cudaStream_t stream) {
+    auto block = CUDATools::block_dims(num_bboxes);
+    auto g     = CUDATools::grid_dims(num_bboxes);
+    dim3 grid(g.x, 1, batch_size);
+    checkCudaKernel(decode_kernel_v8_trans_batch<<<grid, block, 0, stream>>>(
+        predict_base, num_bboxes, num_classes, output_cdim, confidence_threshold, affine_base,
+        parray_base, MAX_IMAGE_BOXES));
+}
+
+void nms_batch_invoker(float       *parray_base,
+                       int          batch_size,
+                       float        nms_threshold,
+                       int          max_objects,
+                       cudaStream_t stream) {
+    auto block = CUDATools::block_dims(max_objects);
+    auto g     = CUDATools::grid_dims(max_objects);
+    dim3 grid(g.x, 1, batch_size);
+    checkCudaKernel(
+        nms_kernel_batch<<<grid, block, 0, stream>>>(parray_base, max_objects, nms_threshold));
+}
+
 }  // namespace CUDA

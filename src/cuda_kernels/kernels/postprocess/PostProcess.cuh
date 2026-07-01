@@ -6,6 +6,7 @@
 #define VIDEOPIPELINE_POSTPROCESS_CUH
 
 #include <driver_types.h>
+#include <cstdint>
 namespace CUDA {
 
 /**
@@ -131,6 +132,30 @@ void decode_kernel_common_invoker(float       *predict,
                                   float       *parray,
                                   int          MAX_IMAGE_BOXES,
                                   cudaStream_t stream);
+
+
+/**
+ * @brief yolov8 detect 批量后处理(blockIdx.z=图索引, decode 整 batch 一次 launch)
+ */
+void decode_detect_yolov8_batch_invoker(float       *predict_base,
+                                        int          batch_size,
+                                        int          num_bboxes,
+                                        int          num_classes,
+                                        int          output_cdim,
+                                        float        confidence_threshold,
+                                        float       *affine_base,
+                                        float       *parray_base,
+                                        int          MAX_IMAGE_BOXES,
+                                        cudaStream_t stream);
+
+/**
+ * @brief 批量 nms(blockIdx.z=图索引, 整 batch 一次 launch)
+ */
+void nms_batch_invoker(float       *parray_base,
+                       int          batch_size,
+                       float        nms_threshold,
+                       int          max_objects,
+                       cudaStream_t stream);
 
 }  // namespace CUDA
 

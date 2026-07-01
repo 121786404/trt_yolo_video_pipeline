@@ -55,8 +55,9 @@ bool EngineContext::construct(const void *pdata, size_t size) {
     if (m_runtime == nullptr)
         return false;
 
+    // TensorRT 10: deserializeCudaEngine 去掉了第三个 IPluginFactory 参数
     m_engine = std::shared_ptr<nvinfer1::ICudaEngine>(
-        m_runtime->deserializeCudaEngine(pdata, size, nullptr),
+        m_runtime->deserializeCudaEngine(pdata, size),
         destroy_nvidia_pointer<nvinfer1::ICudaEngine>);
     if (m_engine == nullptr)
         return false;

@@ -5,8 +5,26 @@
 #include "MixMemory.h"
 #include "cuda_tools.h"
 #include <cstring>
+#include <mutex>
+#include <set>
 
 namespace CUDA {
+
+// 把 device 默认内存池的 release threshold 设为 MAX：空闲块保留在池里复用，不还给 OS
+// (还给 OS 会触发同步)。每个 device 只设一次。单卡(device0)场景这里基本就一项。
+static void ensure_async_pool_configured(int device_id) {
+    static std::mutex    mtx;
+    static std::set<int> done;
+    std::lock_guard<std::mutex> lock(mtx);
+    if (done.count(device_id))
+        return;
+    cudaMemPool_t pool = nullptr;
+    if (cudaDeviceGetDefaultMemPool(&pool, device_id) == cudaSuccess && pool) {
+        uint64_t thresh = UINT64_MAX;
+        cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReleaseThreshold, &thresh);
+    }
+    done.insert(device_id);
+}
 
 inline static int get_device(int device_id) {
     if (device_id != CURRENT_DEVICE_ID) {
@@ -54,14 +72,25 @@ MixMemory::~MixMemory() {
     release_all();
 }
 
-void *MixMemory::gpu(size_t size) {
+void *MixMemory::gpu(size_t size, bool zero_init) {
     if (gpu_size_ < size) {
         release_gpu();
 
         gpu_size_ = size;
         CUDATools::AutoDevice auto_device_exchange(device_id_);
-        checkCudaRuntime(cudaMalloc(&gpu_, size));
-        checkCudaRuntime(cudaMemset(gpu_, 0, size));
+        if (stream_) {
+            // 流序 + 池化分配：不做设备级同步，不会把其他实例的 stream 串起来。
+            ensure_async_pool_configured(device_id_);
+            checkCudaRuntime(cudaMallocAsync(&gpu_, size, stream_));
+            if (zero_init)
+                checkCudaRuntime(cudaMemsetAsync(gpu_, 0, size, stream_));
+            gpu_async_ = true;
+        } else {
+            checkCudaRuntime(cudaMalloc(&gpu_, size));
+            if (zero_init)
+                checkCudaRuntime(cudaMemset(gpu_, 0, size));
+            gpu_async_ = false;
+        }
     }
     return gpu_;
 }
@@ -94,9 +123,16 @@ void MixMemory::release_gpu() {
     if (gpu_) {
         if (owner_gpu_) {
             CUDATools::AutoDevice auto_device_exchange(device_id_);
-            checkCudaRuntime(cudaFree(gpu_));
+            // cudaMallocAsync 的内存必须 cudaFreeAsync 释放(在同一/有效 stream 上，
+            // 排在所有使用之后)；普通 cudaMalloc 的用 cudaFree。
+            if (gpu_async_ && stream_) {
+                checkCudaRuntime(cudaFreeAsync(gpu_, stream_));
+            } else {
+                checkCudaRuntime(cudaFree(gpu_));
+            }
         }
-        gpu_ = nullptr;
+        gpu_       = nullptr;
+        gpu_async_ = false;
     }
     gpu_size_ = 0;
 }

@@ -2,6 +2,7 @@
 // Created by lijin on 2023/12/21.
 //
 
+#include <cstdint>
 #include "PreProcess.cuh"
 #include "cuda_kernels/cuda_tools/cuda_tools.h"
 #include <cuda_runtime.h>
@@ -316,6 +317,121 @@ __global__ void warp_affine_bilinear_and_normalize_plane_kernel(uint8_t *src,
     *pdst_c2       = c2;
 }
 
+// 融合核：先在 NV12/YUV 空间做 仿射缩放(letterbox)+双线性插值 到模型入口尺寸，
+// 再逐像素 YUV→RGB（每像素只转 1 次）+ 归一化 + CHW，一次写进模型输入张量。
+__global__ void warp_affine_nv12_to_tensor_kernel(const uint8_t *y_plane,
+                                                  const uint8_t *uv_plane,
+                                                  int            linesize,
+                                                  int            src_width,
+                                                  int            src_height,
+                                                  float         *dst,
+                                                  int            dst_width,
+                                                  int            dst_height,
+                                                  uint8_t        const_value_st,
+                                                  float         *warp_affine_matrix_2_3,
+                                                  Norm           norm,
+                                                  int            edge) {
+    int position = blockDim.x * blockIdx.x + threadIdx.x;
+    if (position >= edge)
+        return;
+
+    int   dx = position % dst_width;
+    int   dy = position / dst_width;
+    float c0, c1, c2;
+
+    // —— 快路径：源尺寸与模型入口尺寸一致 → 无需缩放，跳过仿射+双线性，按整数坐标直取像素 ——
+    // (此时仿射矩阵恒为单位变换、双线性权重恒为 0，结果与一般路径完全一致，仅省掉矩阵乘/16 次
+    //  采样/边界判断。解码器已硬件缩放到模型尺寸时即走这里。)
+    if (src_width == dst_width && src_height == dst_height) {
+        float Yv = y_plane[dy * linesize + dx];
+        int   cx = dx >> 1, cy = dy >> 1;
+        float Uv = uv_plane[cy * linesize + 2 * cx];
+        float Vv = uv_plane[cy * linesize + 2 * cx + 1];
+        float t  = 1.164f * (Yv - 16.0f);
+        c0       = fminf(fmaxf(t + 2.018f * (Uv - 128.0f), 0.0f), 255.0f);  // B
+        c1 = fminf(fmaxf(t - 0.813f * (Vv - 128.0f) - 0.391f * (Uv - 128.0f), 0.0f), 255.0f);  // G
+        c2 = fminf(fmaxf(t + 1.596f * (Vv - 128.0f), 0.0f), 255.0f);  // R
+    } else {
+    float m_x1 = warp_affine_matrix_2_3[0];
+    float m_y1 = warp_affine_matrix_2_3[1];
+    float m_z1 = warp_affine_matrix_2_3[2];
+    float m_x2 = warp_affine_matrix_2_3[3];
+    float m_y2 = warp_affine_matrix_2_3[4];
+    float m_z2 = warp_affine_matrix_2_3[5];
+
+    float src_x = m_x1 * dx + m_y1 * dy + m_z1;
+    float src_y = m_x2 * dx + m_y2 * dy + m_z2;
+
+    if (src_x <= -1 || src_x >= src_width || src_y <= -1 || src_y >= src_height) {
+        // letterbox 填充
+        c0 = const_value_st;
+        c1 = const_value_st;
+        c2 = const_value_st;
+    } else {
+        // —— 1) 在 YUV 空间双线性插值(resize 到模型尺寸) ——
+        // 亮度 Y：源全分辨率，clamp-to-edge
+        int   x0 = (int)floorf(src_x), y0 = (int)floorf(src_y);
+        float lx = src_x - x0, ly = src_y - y0;
+        int   x1 = x0 + 1, y1 = y0 + 1;
+        x0 = max(0, min(src_width - 1, x0));
+        x1 = max(0, min(src_width - 1, x1));
+        y0 = max(0, min(src_height - 1, y0));
+        y1 = max(0, min(src_height - 1, y1));
+        float Y00 = y_plane[y0 * linesize + x0];
+        float Y01 = y_plane[y0 * linesize + x1];
+        float Y10 = y_plane[y1 * linesize + x0];
+        float Y11 = y_plane[y1 * linesize + x1];
+        float Yv  = (1 - ly) * ((1 - lx) * Y00 + lx * Y01) + ly * ((1 - lx) * Y10 + lx * Y11);
+
+        // 色度 U/V：半分辨率(交错)，在 chroma 平面双线性
+        int   cw = src_width / 2, ch = src_height / 2;
+        float cxf = src_x * 0.5f, cyf = src_y * 0.5f;
+        int   cx0 = (int)floorf(cxf), cy0 = (int)floorf(cyf);
+        float clx = cxf - cx0, cly = cyf - cy0;
+        int   cx1 = cx0 + 1, cy1 = cy0 + 1;
+        cx0 = max(0, min(cw - 1, cx0));
+        cx1 = max(0, min(cw - 1, cx1));
+        cy0 = max(0, min(ch - 1, cy0));
+        cy1 = max(0, min(ch - 1, cy1));
+        float U00 = uv_plane[cy0 * linesize + 2 * cx0], V00 = uv_plane[cy0 * linesize + 2 * cx0 + 1];
+        float U01 = uv_plane[cy0 * linesize + 2 * cx1], V01 = uv_plane[cy0 * linesize + 2 * cx1 + 1];
+        float U10 = uv_plane[cy1 * linesize + 2 * cx0], V10 = uv_plane[cy1 * linesize + 2 * cx0 + 1];
+        float U11 = uv_plane[cy1 * linesize + 2 * cx1], V11 = uv_plane[cy1 * linesize + 2 * cx1 + 1];
+        float Uv = (1 - cly) * ((1 - clx) * U00 + clx * U01) + cly * ((1 - clx) * U10 + clx * U11);
+        float Vv = (1 - cly) * ((1 - clx) * V00 + clx * V01) + cly * ((1 - clx) * V10 + clx * V11);
+
+        // —— 2) YUV → RGB（每像素只转一次）——
+        float t = 1.164f * (Yv - 16.0f);
+        c0      = fminf(fmaxf(t + 2.018f * (Uv - 128.0f), 0.0f), 255.0f);  // B
+        c1 = fminf(fmaxf(t - 0.813f * (Vv - 128.0f) - 0.391f * (Uv - 128.0f), 0.0f), 255.0f);  // G
+        c2 = fminf(fmaxf(t + 1.596f * (Vv - 128.0f), 0.0f), 255.0f);  // R
+    }
+    }  // end else(需缩放路径)
+
+    if (norm.channel_type == ChannelType::Invert) {
+        float t = c2;
+        c2      = c0;
+        c0      = t;
+    }
+    if (norm.type == NormType::MeanStd) {
+        c0 = (c0 * norm.alpha - norm.mean[0]) / norm.std[0];
+        c1 = (c1 * norm.alpha - norm.mean[1]) / norm.std[1];
+        c2 = (c2 * norm.alpha - norm.mean[2]) / norm.std[2];
+    } else if (norm.type == NormType::AlphaBeta) {
+        c0 = c0 * norm.alpha + norm.beta;
+        c1 = c1 * norm.alpha + norm.beta;
+        c2 = c2 * norm.alpha + norm.beta;
+    }
+
+    int    area    = dst_width * dst_height;
+    float *pdst_c0 = dst + dy * dst_width + dx;
+    float *pdst_c1 = pdst_c0 + area;
+    float *pdst_c2 = pdst_c1 + area;
+    *pdst_c0       = c0;
+    *pdst_c1       = c1;
+    *pdst_c2       = c2;
+}
+
 __global__ void warp_affine_bilinear_and_normalize_focus_kernel(uint8_t *src,
                                                                 int      src_line_size,
                                                                 int      src_width,
@@ -424,17 +540,6 @@ __global__ void warp_affine_bilinear_and_normalize_focus_kernel(uint8_t *src,
     *pdst_c2 = c2;
 }
 
-__global__ void bgr_to_gray_kernel(uint8_t *src, int src_line_size, float *dst, int edge) {
-    int position = blockDim.x * blockIdx.x + threadIdx.x;
-    if (position >= edge)
-        return;
-
-    uint8_t *psrc = src + position * 3;
-    float    c0   = psrc[0];
-    float    c1   = psrc[1];
-    float    c2   = psrc[2];
-    dst[position] = 0.299f * c2 + 0.587f * c1 + 0.114f * c0;
-}
 
 __global__ void
 normalize_feature_kernel(float *feature_array, int num_feature, int feature_length, int edge) {
@@ -476,29 +581,6 @@ static __device__ uint8_t cast(float value) {
     return value < 0 ? 0 : (value > 255 ? 255 : value);
 }
 
-static __global__ void convert_nv12_to_bgr_kernel(const uint8_t *y,
-                                                  const uint8_t *uv,
-                                                  int            width,
-                                                  int            height,
-                                                  int            linesize,
-                                                  uint8_t       *dst_bgr,
-                                                  int            edge) {
-    int position = blockDim.x * blockIdx.x + threadIdx.x;
-    if (position >= edge)
-        return;
-
-    int            ox         = position % width;
-    int            oy         = position / width;
-    const uint8_t &yvalue     = y[oy * linesize + ox];
-    int            offset_uv  = (oy >> 1) * linesize + (ox & 0xFFFFFFFE);
-    const uint8_t &u          = uv[offset_uv + 0];
-    const uint8_t &v          = uv[offset_uv + 1];
-    dst_bgr[position * 3 + 0] = 1.164f * (yvalue - 16.0f) + 2.018f * (u - 128.0f);
-    dst_bgr[position * 3 + 1] =
-        1.164f * (yvalue - 16.0f) - 0.813f * (v - 128.0f) - 0.391f * (u - 128.0f);
-    dst_bgr[position * 3 + 2] = 1.164f * (yvalue - 16.0f) + 1.596f * (v - 128.0f);
-}
-
 static __global__ void
 mask_a_to_b_kernel(const float *src_a, uint8_t *dst_b, int width, int height) {
     int position = blockDim.x * blockIdx.x + threadIdx.x;
@@ -512,21 +594,6 @@ mask_a_to_b_kernel(const float *src_a, uint8_t *dst_b, int width, int height) {
 /////////////////////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////////////////////
-
-void convertNV12ToBgrInvoker(const uint8_t *y,
-                             const uint8_t *uv,
-                             int            width,
-                             int            height,
-                             int            linesize,
-                             uint8_t       *dst,
-                             cudaStream_t   stream) {
-    int  total = width * height;
-    dim3 grid  = grid_dims(total);
-    dim3 block = block_dims(total);
-
-    convert_nv12_to_bgr_kernel<<<grid, block, 0, stream>>>(y, uv, width, height, linesize, dst,
-                                                           total);
-}
 
 void warpAffineBilinearAndNormalizePlaneInvoker(uint8_t     *src,
                                                 int          src_line_size,
@@ -546,6 +613,164 @@ void warpAffineBilinearAndNormalizePlaneInvoker(uint8_t     *src,
     warp_affine_bilinear_and_normalize_plane_kernel<<<grid, block, 0, stream>>>(
         src, src_line_size, src_width, src_height, dst, dst_width, dst_height, const_value,
         matrix_2_3, norm, jobs);
+}
+
+void warpAffineNV12ToTensorInvoker(const uint8_t *y,
+                                   const uint8_t *uv,
+                                   int            linesize,
+                                   int            src_width,
+                                   int            src_height,
+                                   float         *dst,
+                                   int            dst_width,
+                                   int            dst_height,
+                                   float         *matrix_2_3,
+                                   uint8_t        const_value,
+                                   const Norm    &norm,
+                                   cudaStream_t   stream) {
+    int  jobs  = dst_width * dst_height;
+    auto grid  = grid_dims(jobs);
+    auto block = block_dims(jobs);
+
+    warp_affine_nv12_to_tensor_kernel<<<grid, block, 0, stream>>>(
+        y, uv, linesize, src_width, src_height, dst, dst_width, dst_height, const_value, matrix_2_3,
+        norm, jobs);
+}
+
+// 批量版：逐图源参数(指针/dims/仿射)用数组，grid.z = batch；核体与单图版完全一致。
+__global__ void warp_affine_nv12_to_tensor_batch_kernel(const uint8_t *const *y_planes,
+                                                        const uint8_t *const *uv_planes,
+                                                        const int            *linesizes,
+                                                        const int            *src_widths,
+                                                        const int            *src_heights,
+                                                        float                *dst,
+                                                        int                   dst_width,
+                                                        int                   dst_height,
+                                                        uint8_t               const_value_st,
+                                                        const float          *matrices,
+                                                        Norm                  norm,
+                                                        int                   edge) {
+    int position = blockDim.x * blockIdx.x + threadIdx.x;
+    if (position >= edge)
+        return;
+    int n = blockIdx.z;  // 图索引
+
+    const uint8_t *y_plane    = y_planes[n];
+    const uint8_t *uv_plane   = uv_planes[n];
+    int            linesize   = linesizes[n];
+    int            src_width  = src_widths[n];
+    int            src_height = src_heights[n];
+    int dx = position % dst_width;
+    int dy = position / dst_width;
+    float c0, c1, c2;
+
+    // —— 快路径：源尺寸与模型入口尺寸一致 → 无需缩放，跳过仿射+双线性，按整数坐标直取像素 ——
+    // (此时仿射矩阵恒为单位变换、双线性权重恒为 0，结果与一般路径完全一致，仅省掉矩阵乘/16 次
+    //  采样/边界判断。解码器已硬件缩放到模型尺寸时即走这里。)
+    if (src_width == dst_width && src_height == dst_height) {
+        float Yv  = y_plane[dy * linesize + dx];
+        int   cx  = dx >> 1, cy = dy >> 1;
+        float Uv  = uv_plane[cy * linesize + 2 * cx];
+        float Vv  = uv_plane[cy * linesize + 2 * cx + 1];
+        float t = 1.164f * (Yv - 16.0f);
+        c0      = fminf(fmaxf(t + 2.018f * (Uv - 128.0f), 0.0f), 255.0f);  // B
+        c1 = fminf(fmaxf(t - 0.813f * (Vv - 128.0f) - 0.391f * (Uv - 128.0f), 0.0f), 255.0f);  // G
+        c2 = fminf(fmaxf(t + 1.596f * (Vv - 128.0f), 0.0f), 255.0f);  // R
+    } else {
+    const float   *m          = matrices + n * 6;
+
+    float m_x1 = m[0], m_y1 = m[1], m_z1 = m[2];
+    float m_x2 = m[3], m_y2 = m[4], m_z2 = m[5];
+
+    float src_x = m_x1 * dx + m_y1 * dy + m_z1;
+    float src_y = m_x2 * dx + m_y2 * dy + m_z2;
+
+    if (src_x <= -1 || src_x >= src_width || src_y <= -1 || src_y >= src_height) {
+        c0 = const_value_st;
+        c1 = const_value_st;
+        c2 = const_value_st;
+    } else {
+        int   x0 = (int)floorf(src_x), y0 = (int)floorf(src_y);
+        float lx = src_x - x0, ly = src_y - y0;
+        int   x1 = x0 + 1, y1 = y0 + 1;
+        x0 = max(0, min(src_width - 1, x0));
+        x1 = max(0, min(src_width - 1, x1));
+        y0 = max(0, min(src_height - 1, y0));
+        y1 = max(0, min(src_height - 1, y1));
+        float Y00 = y_plane[y0 * linesize + x0];
+        float Y01 = y_plane[y0 * linesize + x1];
+        float Y10 = y_plane[y1 * linesize + x0];
+        float Y11 = y_plane[y1 * linesize + x1];
+        float Yv  = (1 - ly) * ((1 - lx) * Y00 + lx * Y01) + ly * ((1 - lx) * Y10 + lx * Y11);
+
+        int   cw = src_width / 2, ch = src_height / 2;
+        float cxf = src_x * 0.5f, cyf = src_y * 0.5f;
+        int   cx0 = (int)floorf(cxf), cy0 = (int)floorf(cyf);
+        float clx = cxf - cx0, cly = cyf - cy0;
+        int   cx1 = cx0 + 1, cy1 = cy0 + 1;
+        cx0 = max(0, min(cw - 1, cx0));
+        cx1 = max(0, min(cw - 1, cx1));
+        cy0 = max(0, min(ch - 1, cy0));
+        cy1 = max(0, min(ch - 1, cy1));
+        float U00 = uv_plane[cy0 * linesize + 2 * cx0], V00 = uv_plane[cy0 * linesize + 2 * cx0 + 1];
+        float U01 = uv_plane[cy0 * linesize + 2 * cx1], V01 = uv_plane[cy0 * linesize + 2 * cx1 + 1];
+        float U10 = uv_plane[cy1 * linesize + 2 * cx0], V10 = uv_plane[cy1 * linesize + 2 * cx0 + 1];
+        float U11 = uv_plane[cy1 * linesize + 2 * cx1], V11 = uv_plane[cy1 * linesize + 2 * cx1 + 1];
+        float Uv = (1 - cly) * ((1 - clx) * U00 + clx * U01) + cly * ((1 - clx) * U10 + clx * U11);
+        float Vv = (1 - cly) * ((1 - clx) * V00 + clx * V01) + cly * ((1 - clx) * V10 + clx * V11);
+
+        float t = 1.164f * (Yv - 16.0f);
+        c0      = fminf(fmaxf(t + 2.018f * (Uv - 128.0f), 0.0f), 255.0f);  // B
+        c1 = fminf(fmaxf(t - 0.813f * (Vv - 128.0f) - 0.391f * (Uv - 128.0f), 0.0f), 255.0f);  // G
+        c2 = fminf(fmaxf(t + 1.596f * (Vv - 128.0f), 0.0f), 255.0f);  // R
+    }
+    }  // end else(需缩放路径)
+
+    if (norm.channel_type == ChannelType::Invert) {
+        float tmp = c2;
+        c2        = c0;
+        c0        = tmp;
+    }
+    if (norm.type == NormType::MeanStd) {
+        c0 = (c0 * norm.alpha - norm.mean[0]) / norm.std[0];
+        c1 = (c1 * norm.alpha - norm.mean[1]) / norm.std[1];
+        c2 = (c2 * norm.alpha - norm.mean[2]) / norm.std[2];
+    } else if (norm.type == NormType::AlphaBeta) {
+        c0 = c0 * norm.alpha + norm.beta;
+        c1 = c1 * norm.alpha + norm.beta;
+        c2 = c2 * norm.alpha + norm.beta;
+    }
+
+    int    area    = dst_width * dst_height;
+    float *dimg    = dst + (size_t)n * 3 * area;  // 第 n 张图的 CHW 起点
+    float *pdst_c0 = dimg + dy * dst_width + dx;
+    float *pdst_c1 = pdst_c0 + area;
+    float *pdst_c2 = pdst_c1 + area;
+    *pdst_c0       = c0;
+    *pdst_c1       = c1;
+    *pdst_c2       = c2;
+}
+
+void warpAffineNV12ToTensorBatchInvoker(int                   batch,
+                                        const uint8_t *const *y_planes,
+                                        const uint8_t *const *uv_planes,
+                                        const int            *linesizes,
+                                        const int            *src_widths,
+                                        const int            *src_heights,
+                                        float                *dst,
+                                        int                   dst_width,
+                                        int                   dst_height,
+                                        const float          *matrices,
+                                        uint8_t               const_value,
+                                        const Norm           &norm,
+                                        cudaStream_t          stream) {
+    int  jobs  = dst_width * dst_height;
+    auto block = block_dims(jobs);
+    auto grid  = grid_dims(jobs);
+    grid.z     = batch;  // 每张图一个 z slice
+
+    warp_affine_nv12_to_tensor_batch_kernel<<<grid, block, 0, stream>>>(
+        y_planes, uv_planes, linesizes, src_widths, src_heights, dst, dst_width, dst_height,
+        const_value, matrices, norm, jobs);
 }
 
 void warpAffineBilinearAndNormalizeFocusInvoker(uint8_t     *src,
@@ -620,14 +845,6 @@ void normFeatureInvoker(float       *feature_array,
     auto block = dim3(feature_length / 32, 32);
     normalize_feature_kernel<<<grid, block, num_feature * sizeof(float), stream>>>(
         feature_array, num_feature, feature_length, jobs);
-}
-
-void bgr2grayInvoker(uint8_t *src, float *dst, int width, int height, cudaStream_t stream) {
-    int  jobs  = width * height;
-    auto grid  = grid_dims(jobs);
-    auto block = block_dims(jobs);
-
-    bgr_to_gray_kernel<<<grid, block, 0, stream>>>(src, width * 3, dst, jobs);
 }
 
 }  // namespace CUDA

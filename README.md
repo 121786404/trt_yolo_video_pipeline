@@ -100,6 +100,35 @@ int main() {
 | 10   | KeyframePostNode       | 用于将检测帧目标数据结果通过http协议上传到目标服务器                                          | 完成   |
 
 
+## 测试程序（test/）
+
+`test/` 下每个 `.cpp` 是一个独立可执行用例，对应一个 CMake target，从项目根目录运行（相对路径如 `resource/...` 才能解析）。
+
+### 检测 / 推流 / 录制 / 截图（TensorRT·IxRT YOLO）
+
+| 源文件 | Target | 说明 |
+| ---- | ---- | ---- |
+| `test_detect_osd_enc_push_multi.cpp` | `test_detect_osd_enc_push_multi` | N-1-M 多路：N 路解码 → 共享 1 个推理实例 → 前 M 路 OSD+H265 编码+推流，其余路只推理；带吞吐统计 |
+| `test_detect_osd_enc_record.cpp` | `test_detect_osd_enc_record` | 单路：检测+OSD+编码+推流，并用 RecordConfig 录制 MP4（可设时长/文件名）。需 ENABLE_NVENC |
+| `test_detect_osd_jpeg.cpp` | `test_detect_osd_jpeg` | 检测+OSD+NVJPEG 每秒抽帧存 jpg（无 NVENC，纯解码侧，Corex 同样可用） |
+| `test_detect_bench.cpp` | `test_detect_bench` | 吞吐压测：N 路解码+检测，不画框不编码，输出每路 fps/丢帧（需 stats 编译） |
+
+### 转码（无推理）
+
+| 源文件 | Target | 说明 |
+| ---- | ---- | ---- |
+| `test_transcode.cpp` | `test_transcode` | 纯转码：N 路解码（可硬件缩放）→ H264/H265 重编码 → MP4，每路打印 fps。默认 40 路 1080P→480P H265。需 ENABLE_NVENC |
+
+### Triton
+
+| 源文件 | Target | 说明 |
+| ---- | ---- | ---- |
+| `test_triton_grpc_demo.cpp` | `test_triton_grpc_client` | gRPC 客户端（:8001），CUDA 共享内存推理 |
+| `test_triton_http_demo.cpp` | `test_triton_http_client` | HTTP 客户端（:8000），查模型仓库/config/metadata |
+| `test_triton_yolo_pipeline.cpp` | `test_triton_yolo_pipeline` | Triton 远程推理接入完整 YOLO pipeline |
+| `test_triton_server_demo.cpp` | `test_triton_server_demo` | 进程内嵌 Triton server 直接推理 |
+
+
 ## 参考
 
 作为cv相关（ctrl+c/ctrl+v）的开发人员，同样在开发过程中参考了很多优秀项目，特别是以下两个项目：
@@ -109,10 +138,6 @@ int main() {
 
 同时项目中的有向无环图的流水线处理结构参考了[video_pipe_c](https://github.com/sherlockchou86/video_pipe_c)
 项目的设计思路，自己在开发过程中进行了调整。
-
-## 存在的问题
-
-测试是yolov8-seg的分割后处理还存在问题，没跑通
 
 ## 最后
 

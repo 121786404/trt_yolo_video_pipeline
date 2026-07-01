@@ -34,4 +34,29 @@
 cmake-build-*/
 .idea/
 workspace/
-resource/
+#resource/
+
+# Corex 构建/输出产物
+build_corex/
+jpeg_out/
+
+# 抽帧/对照输出目录(临时查看用，不入仓)
+jchk_out/
+seg_out/
+seg_jpeg_out/
+resource/models/pred_out/
+
+# 临时打包文件
+*.tgz
+
+# triton 构建产物
+build_triton_server/
+build_triton_client/
+ix-hostengine.log
+
+# 依赖解压源码(addons 下由 BuildBaseEnv.sh 从 tar 解出，仅用于本地安装，不入仓)
+addons/oatpp/
+addons/oatpp-swagger/
+
+# 转换/生成的模型引擎(体积大，非源码)
+*.engine

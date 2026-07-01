@@ -24,6 +24,11 @@ void TritonHttpClient::load_model(const std::string &model_name) {
 void TritonHttpClient::unload_model(const std::string &model_name) {
     FAIL_IF_ERR(m_client->UnloadModel(model_name), "卸载模型失败");
 }
+bool TritonHttpClient::IsModelReady(const std::string &model_name) {
+    bool model_ready = false;
+    FAIL_IF_ERR(m_client->IsModelReady(&model_ready, model_name), "获取模型状态失败");
+    return model_ready;
+}
 std::string TritonHttpClient::get_model_config(const std::string &model_name) {
     std::string model_config;
     RETURN_NULLSTR_CHECK(m_client->ModelConfig(&model_config, model_name), "获取模型配置失败");
@@ -71,6 +76,7 @@ TritonModelInfer::ptr TritonHttpClient::CreateModelInfer(const std::string      
         }
         default: return nullptr;
     }
+    return nullptr;
 }
 
 }  // namespace triton_client

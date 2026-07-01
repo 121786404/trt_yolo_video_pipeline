@@ -4,6 +4,8 @@
 
 #include "ProcessNode.h"
 
+#include <chrono>
+#include <thread>
 #include <utility>
 
 namespace GraphCore {
@@ -41,6 +43,15 @@ void Node::Start() {
 
 void Node::Stop() {
     if (!m_run) {
+        // worker 可能已自然退出（如 FFmpegReadNode EOF 后设 m_run=false 再 break）；
+        // 线程函数已返回但 std::thread 仍 joinable，必须 join，否则 ~thread 调 terminate()。
+        if (m_worker.joinable()) {
+            m_worker.join();
+            if (exit_cb) {
+                exit_cb(getName(), StatusCode::NodeExit, "节点线程退出");
+            }
+            std::cout << getName() << " exit" << std::endl;
+        }
         return;
     }
     m_run = false;
@@ -103,7 +114,13 @@ void Node::worker() {
             }
         } else {
             std::unique_lock<std::mutex> lk(m_base_mutex);
-            m_base_cond->wait(lk);
+            // 带谓词防止 Stop() 的 notify_all() 在 wait() 之前触发导致信号丢失后永久阻塞
+            m_base_cond->wait(lk, [this] {
+                if (!m_run) return true;
+                for (auto &item : m_input_buffers)
+                    if (item.second->size() > 0) return true;
+                return false;
+            });
             continue;
         }
     }
@@ -111,8 +128,29 @@ void Node::worker() {
 
 Data::BatchData::ptr Node::get_input_datas() {
     Data::BatchData::ptr datas = std::make_shared<Data::BatchData>(Data::DataType::FRAME);
-    for (auto &item : m_input_buffers) {
-        item.second->PopList(datas->batch_data, m_get_data_max_num);
+    auto                 pop_once = [&]() {
+        for (auto &item : m_input_buffers) {
+            int want = m_get_data_max_num - (int)datas->batch_data.size();
+            if (want <= 0)
+                break;
+            item.second->PopList(datas->batch_data, want);
+        }
+    };
+    pop_once();
+    // 攒批：已有帧但未攒够 target 且未超时，则短暂等待后继续取，把静态 batch 填满。
+    // (空队列不等待，交给 worker 的条件变量阻塞，避免空转。)
+    if (m_accumulate_target > 0 && !datas->batch_data.empty() &&
+        (int)datas->batch_data.size() < m_accumulate_target) {
+        auto start = std::chrono::steady_clock::now();
+        while (m_run && (int)datas->batch_data.size() < m_accumulate_target) {
+            auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                  std::chrono::steady_clock::now() - start)
+                                  .count();
+            if (elapsed_us >= m_accumulate_timeout_us)
+                break;
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+            pop_once();
+        }
     }
     return datas;
 }
@@ -155,12 +193,18 @@ void Node::add_datas(const std::vector<Data::BaseData::ptr> &datas) {
 }
 
 NODE_TYPE Node::getType() {
-    return MID_NODE;
+    return m_type;
 }
 
 void Node::set_get_data_max_num(int num) {
     std::unique_lock<std::mutex> lk(m_base_mutex);
     m_get_data_max_num = num;
+}
+
+void Node::set_batch_accumulate(int target, int timeout_us) {
+    std::unique_lock<std::mutex> lk(m_base_mutex);
+    m_accumulate_target     = target;
+    m_accumulate_timeout_us = timeout_us;
 }
 
 void Node::set_extra_input_callback(Node::ExtraInputCallBack callback) {

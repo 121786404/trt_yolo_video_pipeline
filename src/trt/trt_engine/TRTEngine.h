@@ -9,7 +9,9 @@
 #include "TRTEngine.h"
 #include <cstring>
 #include <numeric>
+#include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace TRT {
 
@@ -67,6 +69,15 @@ public:
                          void                      *stream,
                          void                      *input_consum_event);
 
+    // 按名字绑定的 forward：{tensor_name -> device_ptr}，与引擎 IO 顺序无关。
+    // 多输出(如分割 det+proto)且不同导出工具输出顺序不一致时，用名字绑定更稳。
+    virtual bool forward(const std::unordered_map<std::string, void *> &named_bindings,
+                         void                                          *stream,
+                         void                                          *input_consum_event);
+
+    // 把 binding 下标映射到 IO tensor 名字（public，供上层按名字绑定/取名）
+    const char *binding_name(int ibinding);
+
     virtual std::vector<int> run_dims(const std::string &name);
 
     virtual std::vector<int> run_dims(int ibinding);
@@ -102,6 +113,7 @@ private:
     int                                  m_device_id = 0;
     std::shared_ptr<EngineContext>       m_context;
     std::unordered_map<std::string, int> binding_name_to_index_;
+    std::vector<std::string>             m_binding_names;  // index -> tensor name
 };
 
 }  // namespace TRT

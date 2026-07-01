@@ -1,6 +1,12 @@
 //
 // Created by lijin on 2023/12/21.
 //
+// 已迁移到 TensorRT 10 API：
+//   getNbBindings/getBindingName/getBindingDimensions/setBindingDimensions/
+//   bindingIsInput/getBindingDataType/enqueueV2  -> 基于 tensor 名字的新接口
+//   getNbIOTensors/getIOTensorName/getTensorShape/setInputShape/
+//   getTensorIOMode/getTensorDataType/setTensorAddress + enqueueV3
+//
 
 #include "TRTEngine.h"
 #include <fstream>
@@ -13,7 +19,7 @@ static std::string format_shape(const nvinfer1::Dims &shape) {
     char              buf[64];
     const char       *fmts[] = {"%d", "x%d"};
     for (int i = 0; i < shape.nbDims; ++i) {
-        snprintf(buf, sizeof(buf), fmts[i != 0], shape.d[i]);
+        snprintf(buf, sizeof(buf), fmts[i != 0], (int)shape.d[i]);
         output << buf;
     }
     return output.str();
@@ -58,13 +64,22 @@ bool TRTEngine::load(const std::string &file, int device_id) {
 }
 void TRTEngine::setup() {
     auto engine     = this->m_context->m_engine;
-    int  nbBindings = engine->getNbBindings();
+    int  nbBindings = engine->getNbIOTensors();
 
     binding_name_to_index_.clear();
+    m_binding_names.clear();
+    m_binding_names.resize(nbBindings);
     for (int i = 0; i < nbBindings; ++i) {
-        const char *bindingName             = engine->getBindingName(i);
+        const char *bindingName             = engine->getIOTensorName(i);
         binding_name_to_index_[bindingName] = i;
+        m_binding_names[i]                  = bindingName;
     }
+}
+
+const char *TRTEngine::binding_name(int ibinding) {
+    Assertf(ibinding >= 0 && ibinding < (int)m_binding_names.size(),
+            "Invalid binding index: %d", ibinding);
+    return m_binding_names[ibinding].c_str();
 }
 
 int TRTEngine::index(const std::string &name) {
@@ -77,8 +92,27 @@ int TRTEngine::index(const std::string &name) {
 bool TRTEngine::forward(const std::vector<void *> &bindings,
                         void                      *stream,
                         void                      *input_consum_event) {
-    return this->m_context->m_context->enqueueV2((void **)bindings.data(), (cudaStream_t)stream,
-                                                 (cudaEvent_t *)input_consum_event);
+    // TensorRT 10: 先把每个 IO tensor 的显存地址登记，再 enqueueV3
+    auto context = this->m_context->m_context;
+    for (size_t i = 0; i < bindings.size(); ++i) {
+        if (!context->setTensorAddress(binding_name((int)i), bindings[i])) {
+            return false;
+        }
+    }
+    return context->enqueueV3((cudaStream_t)stream);
+}
+
+bool TRTEngine::forward(const std::unordered_map<std::string, void *> &named_bindings,
+                        void                                          *stream,
+                        void                                          *input_consum_event) {
+    // 按名字登记每个 IO tensor 的显存地址，与 IO 顺序无关
+    auto context = this->m_context->m_context;
+    for (auto &kv : named_bindings) {
+        if (!context->setTensorAddress(kv.first.c_str(), kv.second)) {
+            return false;
+        }
+    }
+    return context->enqueueV3((cudaStream_t)stream);
 }
 
 std::vector<int> TRTEngine::run_dims(const std::string &name) {
@@ -86,7 +120,7 @@ std::vector<int> TRTEngine::run_dims(const std::string &name) {
 }
 
 std::vector<int> TRTEngine::run_dims(int ibinding) {
-    auto dim = this->m_context->m_context->getBindingDimensions(ibinding);
+    auto dim = this->m_context->m_context->getTensorShape(binding_name(ibinding));
     return std::vector<int>(dim.d, dim.d + dim.nbDims);
 }
 
@@ -95,16 +129,17 @@ std::vector<int> TRTEngine::static_dims(const std::string &name) {
 }
 
 std::vector<int> TRTEngine::static_dims(int ibinding) {
-    auto dim = this->m_context->m_engine->getBindingDimensions(ibinding);
+    auto dim = this->m_context->m_engine->getTensorShape(binding_name(ibinding));
     return std::vector<int>(dim.d, dim.d + dim.nbDims);
 }
 
 int TRTEngine::num_bindings() {
-    return this->m_context->m_engine->getNbBindings();
+    return this->m_context->m_engine->getNbIOTensors();
 }
 
 bool TRTEngine::is_input(int ibinding) {
-    return this->m_context->m_engine->bindingIsInput(ibinding);
+    return this->m_context->m_engine->getTensorIOMode(binding_name(ibinding)) ==
+           nvinfer1::TensorIOMode::kINPUT;
 }
 
 bool TRTEngine::set_run_dims(const std::string &name, const std::vector<int64_t> &dims) {
@@ -113,9 +148,11 @@ bool TRTEngine::set_run_dims(const std::string &name, const std::vector<int64_t>
 
 bool TRTEngine::set_run_dims(int ibinding, const std::vector<int64_t> &dims) {
     nvinfer1::Dims d;
-    memcpy(d.d, dims.data(), sizeof(int) * dims.size());
-    d.nbDims = dims.size();
-    return this->m_context->m_context->setBindingDimensions(ibinding, d);
+    d.nbDims = (int)dims.size();
+    for (size_t i = 0; i < dims.size(); ++i) {
+        d.d[i] = dims[i];
+    }
+    return this->m_context->m_context->setInputShape(binding_name(ibinding), d);
 }
 
 int TRTEngine::numel(const std::string &name) {
@@ -123,7 +160,7 @@ int TRTEngine::numel(const std::string &name) {
 }
 
 int TRTEngine::numel(int ibinding) {
-    auto dim = this->m_context->m_context->getBindingDimensions(ibinding);
+    auto dim = this->m_context->m_context->getTensorShape(binding_name(ibinding));
     return std::accumulate(dim.d, dim.d + dim.nbDims, 1, std::multiplies<int>());
 }
 
@@ -132,15 +169,14 @@ DType TRTEngine::dtype(const std::string &name) {
 }
 
 DType TRTEngine::dtype(int ibinding) {
-    return (DType)this->m_context->m_engine->getBindingDataType(ibinding);
+    return (DType)this->m_context->m_engine->getTensorDataType(binding_name(ibinding));
 }
 
 bool TRTEngine::has_dynamic_dim() {
     // check if any input or output bindings have dynamic shapes
-    // code from ChatGPT
-    int numBindings = this->m_context->m_engine->getNbBindings();
+    int numBindings = this->m_context->m_engine->getNbIOTensors();
     for (int i = 0; i < numBindings; ++i) {
-        nvinfer1::Dims dims = this->m_context->m_engine->getBindingDimensions(i);
+        nvinfer1::Dims dims = this->m_context->m_engine->getTensorShape(binding_name(i));
         for (int j = 0; j < dims.nbDims; ++j) {
             if (dims.d[j] == -1)
                 return true;
@@ -152,28 +188,29 @@ bool TRTEngine::has_dynamic_dim() {
 void TRTEngine::print() {
     INFO("Infer %p [%s]", this, has_dynamic_dim() ? "DynamicShape" : "StaticShape");
 
-    int  num_input  = 0;
-    int  num_output = 0;
-    auto engine     = this->m_context->m_engine;
-    for (int i = 0; i < engine->getNbBindings(); ++i) {
-        if (engine->bindingIsInput(i))
-            num_input++;
+    auto engine = this->m_context->m_engine;
+    int  n      = engine->getNbIOTensors();
+
+    std::vector<int> inputs, outputs;
+    for (int i = 0; i < n; ++i) {
+        if (engine->getTensorIOMode(binding_name(i)) == nvinfer1::TensorIOMode::kINPUT)
+            inputs.push_back(i);
         else
-            num_output++;
+            outputs.push_back(i);
     }
 
-    INFO("Inputs: %d", num_input);
-    for (int i = 0; i < num_input; ++i) {
-        auto name = engine->getBindingName(i);
-        auto dim  = engine->getBindingDimensions(i);
-        INFO("\t%d.%s : shape {%s}", i, name, format_shape(dim).c_str());
+    INFO("Inputs: %d", (int)inputs.size());
+    for (size_t k = 0; k < inputs.size(); ++k) {
+        auto name = binding_name(inputs[k]);
+        auto dim  = engine->getTensorShape(name);
+        INFO("\t%d.%s : shape {%s}", (int)k, name, format_shape(dim).c_str());
     }
 
-    INFO("Outputs: %d", num_output);
-    for (int i = 0; i < num_output; ++i) {
-        auto name = engine->getBindingName(i + num_input);
-        auto dim  = engine->getBindingDimensions(i + num_input);
-        INFO("\t%d.%s : shape {%s}", i, name, format_shape(dim).c_str());
+    INFO("Outputs: %d", (int)outputs.size());
+    for (size_t k = 0; k < outputs.size(); ++k) {
+        auto name = binding_name(outputs[k]);
+        auto dim  = engine->getTensorShape(name);
+        INFO("\t%d.%s : shape {%s}", (int)k, name, format_shape(dim).c_str());
     }
 }
 std::shared_ptr<TRTEngine> TRTEngine::CreateShared(const std::string &file, int device_id) {

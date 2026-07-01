@@ -16,6 +16,8 @@ class YoloDetectPipeline : public Pipeline {
 public:
     typedef std::shared_ptr<YoloDetectPipeline> ptr;
 
+    ~YoloDetectPipeline();
+
     explicit YoloDetectPipeline(std::string              task_name,
                                 std::string              input_url,
                                 std::string              output_url,

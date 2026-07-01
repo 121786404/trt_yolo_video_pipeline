@@ -6,6 +6,9 @@
 #define VIDEOPIPELINE_JPEGRECORDTASK_H
 
 #include "RecordTask.h"
+#ifdef ENABLE_NVJPEG
+#include "ffmpeg/core/NvJpegEncoder.h"
+#endif
 
 namespace record {
 
@@ -19,6 +22,10 @@ public:
 
 private:
     void record_handler(Data::BaseData::ptr data) override;
+
+#ifdef ENABLE_NVJPEG
+    FFmpeg::NvJpegEncoder m_jpeg;  // NVJPEG 硬件 jpg 编码
+#endif
 };
 
 }  // namespace record

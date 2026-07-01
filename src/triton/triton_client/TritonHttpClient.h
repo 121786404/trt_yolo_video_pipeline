@@ -28,6 +28,8 @@ public:
 
     void unload_model(const std::string &model_name) override;
 
+    bool IsModelReady(const std::string &model_name) override;
+
     std::string get_model_config(const std::string &model_name);
 
     std::string get_model_metadata(const std::string &model_name);

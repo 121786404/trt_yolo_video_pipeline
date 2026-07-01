@@ -1,8 +1,10 @@
 #pragma once
 extern "C" {
 #include "libavcodec/avcodec.h"
+#include "libavcodec/bsf.h"
 #include "libavformat/avformat.h"
 #include "libavutil/imgutils.h"
+#include "libavutil/mathematics.h"
 #include "libswscale/swscale.h"
 }
 #include <iostream>  // for std::cout

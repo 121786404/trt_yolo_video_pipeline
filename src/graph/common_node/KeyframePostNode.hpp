@@ -5,7 +5,11 @@
 #include "graph/core/node/ProcessNode.h"
 #include "utils/httplib.h"
 #include "utils/logger.h"
+#include <cstdint>
 #include <utility>
+#ifdef ENABLE_NVJPEG
+#include "ffmpeg/core/NvJpegEncoder.h"
+#endif
 
 namespace Node {
 
@@ -54,7 +58,7 @@ public:
     explicit KeyframePostNode(const std::string &name,
                               const std::string &client_url,
                               const std::string &post_url,
-                              int64              post_cycle = 0);
+                              int64_t            post_cycle = 0);
 
 private:
     Data::BaseData::ptr handle_data(Data::BaseData::ptr data) override;
@@ -63,7 +67,10 @@ private:
     std::string               m_client_url;          // 上传的服务器地址  http://ip:port
     std::string               m_post_url;            // 请求接口后缀  /api/v1/xxx
     httplib::Client           m_client;              // http client
-    int64                     m_post_cycle     = 0;  // 上传周期 单位s
-    int64                     m_last_post_time = 0 ;  // 上次上传时间
+    int64_t                   m_post_cycle     = 0;  // 上传周期 单位s
+    int64_t                   m_last_post_time = 0 ;  // 上次上传时间
+#ifdef ENABLE_NVJPEG
+    FFmpeg::NvJpegEncoder m_jpeg;  // NVJPEG 硬件 jpg 编码
+#endif
 };
 }  // namespace Node

@@ -8,7 +8,7 @@
 
 int main() {
     toolkit::Logger::Instance().setLevel(toolkit::LInfo);
-    std::string model_repository_path = "/models";
+    std::string model_repository_path = "resource/triton_model_repository";
     std::string model_name            = "yolov8_fp16_trt";
     std::string model_version         = "1";
 
@@ -16,7 +16,7 @@ int main() {
     TRITON_SERVER_DEFAULT_INIT(model_repository_path, verbose_level);
 
     auto                 inputs      = std::make_shared<triton_server::TritonTensor>();
-    std::vector<int64_t> input_shape = {1, 3, 640, 640};
+    std::vector<int64_t> input_shape = {1, 3, 352, 640};
     inputs->tensors["images"]        = std::make_shared<CUDA::Tensor>();
     inputs->tensors["images"]->resize(input_shape).set_to(2);
 

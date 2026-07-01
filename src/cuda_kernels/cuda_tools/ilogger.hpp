@@ -2,6 +2,7 @@
 #ifndef ILOGGER_HPP
 #define ILOGGER_HPP
 
+#include <cstdint>
 #include <string>
 #include <time.h>
 #include <tuple>

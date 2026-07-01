@@ -9,6 +9,7 @@
 #include "graph/core/common/IEventCallback.h"
 #include "graph/core/common/StatusCode.h"
 #include "graph/core/common/ThreadSaveQueue.h"
+#include <atomic>
 #include <condition_variable>
 #include <functional>
 #include <iostream>
@@ -56,6 +57,8 @@ public:
 
     NODE_TYPE getType();
 
+    bool is_running() const { return m_run; }
+
     void setName(const std::string &name);
 
     virtual void add_input(const std::string &tag, QUEUE queue);
@@ -83,6 +86,11 @@ public:
     void add_datas(const std::vector<Data::BaseData::ptr> &datas);
 
     void set_get_data_max_num(int num);
+
+    // 攒批：get_input_datas 会等到攒够 target 帧或超过 timeout_us(微秒) 再返回，用于把
+    // 静态 batch 填满(否则贪心取批只攒到 到达速率×处理耗时 那么多)。target<=0 关闭(默认，
+    // 行为不变：来多少取多少)。仅在持续高载荷的吞吐场景开启，会引入至多 timeout_us 的延迟。
+    void set_batch_accumulate(int target, int timeout_us);
 
 public:
     void set_extra_input_callback(ExtraInputCallBack callback);
@@ -116,8 +124,10 @@ protected:
     std::string                              m_name;
     std::thread                              m_worker;
     NODE_TYPE                                m_type;
-    bool                                     m_run              = false;
-    int                                      m_get_data_max_num = 1;
+    std::atomic<bool>                        m_run{false};
+    int                                      m_get_data_max_num     = 1;
+    int                                      m_accumulate_target    = 0;  // >0 启用攒批
+    int                                      m_accumulate_timeout_us = 0;
     std::mutex                               m_base_mutex;
     std::shared_ptr<std::condition_variable> m_base_cond =
         std::make_shared<std::condition_variable>();

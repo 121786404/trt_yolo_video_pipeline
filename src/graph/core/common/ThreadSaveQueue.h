@@ -62,14 +62,16 @@ public:
                     return false;
                 }
                 case BufferOverStrategy::BLOCK: {
+                    // 阻塞直到队列有空间。原实现 wait 后又对同一 mutex 二次加锁 ——
+                    // 非递归 mutex 自锁死锁，且持锁不放，导致高并发(队列满)时整条流水线冻死
+                    // (例如 1 个推理实例喂 32 路、或 4 实例喂 48 路时)。这里改为带谓词的 wait，
+                    // 既防虚假唤醒，也不再二次加锁。
                     std::unique_lock<std::mutex> lock(m_mutex);
-                    m_self_cond.wait(lock);
-                    {
-                        std::unique_lock<std::mutex> lock(m_mutex);
-                        m_list.push_back(data);
-                        return true;
-                    }
-                    break;
+                    m_self_cond.wait(lock, [this] { return m_list.size() <= max_number; });
+                    m_list.push_back(data);
+                    lock.unlock();
+                    m_work_cond->notify_one();
+                    return true;
                 }
                 default: {
                     throw std::runtime_error("unknown buffer over strategy");
@@ -117,7 +119,6 @@ public:
                 auto data = m_list.front();
                 data_list.push_back(data);
                 m_list.pop_front();
-//                ErrorL <<"拿出队列：" <<data->Get<FRAME_INDEX_TYPE>(FRAME_INDEX);
             }
         }
         if (m_buffer_strategy == BufferOverStrategy::BLOCK) {
@@ -150,6 +151,7 @@ public:
     void clear() {
         std::unique_lock<std::mutex> lock(m_mutex);
         m_list.clear();
+        m_self_cond.notify_all();  // 唤醒所有卡在 Push(BLOCK) 的线程，让它们感知到队列已清空
     }
 
     void setCond(std::shared_ptr<std::condition_variable> &cond) {

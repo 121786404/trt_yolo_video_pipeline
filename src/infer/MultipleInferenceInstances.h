@@ -32,6 +32,14 @@ public:
         return m_infer_list[get_infer_index()]->commit(data);
     }
 
+    void stop_accepting() override {
+        for (auto &inst : m_infer_list) inst->stop_accepting();
+    }
+
+    void stop() override {
+        for (auto &inst : m_infer_list) inst->stop();
+    }
+
     bool init() {
         bool ret = true;
         for (auto &infer_instance : m_infer_list) {

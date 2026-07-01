@@ -7,6 +7,9 @@
 #include "triton/triton_infer/YoloDetectPipeline.h"
 #include "triton/triton_infer/YoloDetectionInfer.h"
 
+#include <chrono>
+#include <thread>
+
 int main() {
 
 //    auto default_channel = std::make_shared<toolkit::ConsoleChannel>("default",  toolkit::LError);
@@ -18,11 +21,11 @@ int main() {
     // 流水线数量，即视频流数量
     // ps：这里只是示例，实际应用中可以根据实际情况修改，输入的视频都是同一个视频流
     int         stream_num        = 1;
-    std::string input_stream_url  = "rtmp://";
-    std::string output_stream_url = "rtmp://";
-    std::string model_path        = "yolov8_trt";
-    std::string label_path        = "../../resource/labels/coco.labels";
-    std::string triton_client_uri = ""; // triton grpc uri
+    std::string input_stream_url  = "resource/test_video/car_test.mp4";  // 本地视频当输入流
+    std::string output_stream_url = "/tmp/triton_pipe_out.flv";          // 推流输出(需 NVENC；MR 关 NVENC 时编译期跳过输出节点)
+    std::string model_path        = "yolov8_fp16_trt";                   // triton 模型名
+    std::string label_path        = "resource/labels/coco.labels";
+    std::string triton_client_uri = "localhost:8001"; // triton grpc uri
     int         max_batch_size    = 4;    // 最大batch数
     float       config_threshold  = 0.25;  // 检测阈值
     float       nms_threshold     = 0.5;   // nms阈值
@@ -46,7 +49,7 @@ int main() {
         auto pipeline = std::make_shared<pipeline::YoloDetectPipeline>(
             "test_pipeline_"+std::to_string(i),
             input_stream_url,
-            output_stream_url+std::to_string(i),
+            output_stream_url,
             trt_instance,
             1280, 720
         );
@@ -55,6 +58,6 @@ int main() {
         pipeline_list[i] = pipeline;
     }
 
-    // 阻塞主线程
-    getchar();
+    // 跑一段时间后自动退出(原 getchar 阻塞，改为定时便于自动化验证)
+    std::this_thread::sleep_for(std::chrono::seconds(20));
 }

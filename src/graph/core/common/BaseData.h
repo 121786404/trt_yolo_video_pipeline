@@ -15,6 +15,7 @@
 
 #include "DataNameDefine.h"
 #include "cuda_kernels/cuda_tools/monopoly_allocator.hpp"
+#include "cuda_kernels/cuda_tools/MixMemory.h"
 
 namespace Data {
 // 数据表存放定义
@@ -52,9 +53,14 @@ public:
 
 public:
     // 数据存储格式
-    DataDefine(MAT_IMAGE, cv::Mat);
     DataDefine(AV_PACKET, std::shared_ptr<AVPacket>);
     DataDefine(AV_FRAME, std::shared_ptr<AVFrame>);
+
+    // GPU 上的 NV12 帧：Y(stride*h) 与 UV(stride*h/2) 连续存放，stride = FRAME_WIDTH（紧凑）。
+    // Y  = (uint8_t*)GPU_NV12->gpu()
+    // UV = (uint8_t*)GPU_NV12->gpu() + FRAME_WIDTH * FRAME_HEIGHT
+    // 整条视频链路(解码→推理→cuOSD画框→NVENC/NVJPEG)的帧载体，取代旧的 MAT_IMAGE(cv::Mat)。
+    DataDefine(GPU_NV12, std::shared_ptr<CUDA::MixMemory>);
 
     DataDefine(CUDA_AFFINMATRIX_TENSOR, std::shared_ptr<CUDA::Tensor>);
     DataDefine(CUDA_AFFINMATRIX, CUDATools::AffineMatrix);
@@ -66,9 +72,10 @@ public:
     DataDefine(DETECTBOX_PROMISE, std::shared_ptr<std::promise<DetectBoxArray>>);
 
     // 数据信息
-    DataDefine(FRAME_INDEX, int);   // 帧序号，int
-    DataDefine(FRAME_WIDTH, int);   // 帧宽度，int
-    DataDefine(FRAME_HEIGHT, int);  // 帧高度，int
+    DataDefine(FRAME_INDEX, int);    // 帧序号，int
+    DataDefine(FRAME_WIDTH, int);    // 帧宽度（= NV12 stride），int
+    DataDefine(FRAME_HEIGHT, int);   // 帧高度：解码器已按 display_area 裁到真实显示高（如 1080），int
+    DataDefine(FRAME_PTS, int64_t);  // 源帧 PTS（毫秒，对应源视频时间轴；视频循环时单调递增）
 };
 
 

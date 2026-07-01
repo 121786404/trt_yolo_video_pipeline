@@ -8,7 +8,6 @@
 #include "cuda_kernels/cuda_tools/Tensor.h"
 #include "triton/core/tritonserver.h"
 #include <memory>
-#include <opencv2/opencv.hpp>
 #include <vector>
 
 #define TRITON_SERVER_DEFAULT_INIT(model_repository_path, verbose_level)                           \

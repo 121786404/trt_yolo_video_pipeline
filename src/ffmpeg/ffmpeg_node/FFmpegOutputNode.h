@@ -7,10 +7,27 @@
 
 #include "ffmpeg/core/Encoder.h"
 #include "ffmpeg/core/Enmuxer.h"
-#include "ffmpeg/core/Scaler.h"
 #include "graph/core/node/ProcessNode.h"
 #include <thread>
 #include "utils/logger.h"
+
+namespace FFmpeg {
+// 前置声明：解耦 header 与具体编码器。按平台选硬件视频编码器，统一以 HwEncoder 引用：
+//   原生 NVIDIA -> NvEncoder；Iluvatar Corex -> IxEncoder；无 NVENC -> 回退基类 Encoder
+//   (此时 m_nvenc 恒为 null，handle_data 直接透传，不编码)。与解码侧 HwDecoder 对称。
+#ifdef ENABLE_NVENC
+#if defined(__ILUVATAR__)
+class IxEncoder;
+using HwEncoder = IxEncoder;
+#else
+class NvEncoder;
+using HwEncoder = NvEncoder;
+#endif
+#else
+using HwEncoder = Encoder;
+#endif
+}  // namespace FFmpeg
+
 namespace Node {
 
 class FFmpegOutputNode : public GraphCore::Node {
@@ -28,8 +45,7 @@ public:
      * @param to_height     输出高度
      * @param to_format     输出格式
      * @param fps           帧率
-     * @param m_bitrate     码率
-     * @param m_use_hw      是否使用硬编码
+     * @param bitrate       码率
      */
     FFmpegOutputNode(std::string name,
                      std::string open_source,
@@ -39,9 +55,9 @@ public:
                      int         to_width,
                      int         to_height,
                      int         to_format,
-                     int         fps     = 25,
-                     int         bitrate = 1024 * 1024 * 2,
-                     bool        use_hw  = false);
+                     int         fps       = 25,
+                     int         bitrate   = 1024 * 1024 * 2,
+                     AVCodecID   codec_id  = AV_CODEC_ID_H264);
 
     virtual ~FFmpegOutputNode();
 
@@ -53,13 +69,14 @@ public:
                                               int                to_width,
                                               int                to_height,
                                               int                to_format,
-                                              int                fps     = 25,
-                                              int                bitrate = 1024 * 1024 * 2,
-                                              bool               use_hw  = false);
+                                              int                fps      = 25,
+                                              int                bitrate  = 1024 * 1024 * 2,
+                                              AVCodecID          codec_id = AV_CODEC_ID_H264);
 
 public:
     bool Init() override;
     bool Reconnect();
+    void SetCodecId(AVCodecID codec_id) { m_codec_id = codec_id; }
 
 
 private:
@@ -68,25 +85,21 @@ private:
 protected:
     int  m_from_width  = 0;
     int  m_from_height = 0;
-    int  m_from_format = 0;
-    int  m_to_width    = 0;
-    int  m_to_height   = 0;
-    int  m_to_format   = 0;
     int  m_fps         = 25;
     int  m_bitrate     = 1024 * 1024 * 2;
-    bool m_use_hw      = false;
 
     // 编码格式
     AVCodecID m_codec_id = AV_CODEC_ID_H264;
 
 protected:
     std::string                      m_open_source;  // 读取的文件路径或流地址
-    std::shared_ptr<FFmpeg::Enmuxer> m_enmux;
-    std::shared_ptr<FFmpeg::Encoder> m_encoder;
-    std::shared_ptr<FFmpeg::Scaler>  m_scaler;
+    std::shared_ptr<FFmpeg::Enmuxer>   m_enmux;
+    std::shared_ptr<FFmpeg::Encoder>   m_encoder;
+    // 无条件持有(类型由 HwEncoder 平台选择，无 NVENC 时为基类 Encoder)：NVENC 关时恒 null →
+    // handle_data 透传；开时为 Nv/IxEncoder。与解码侧 m_decoder(shared_ptr<HwDecoder>) 对称。
+    std::shared_ptr<FFmpeg::HwEncoder> m_nvenc;
 
-    av_frame m_yuv_frame = alloc_av_frame();
-    int      pts         = 0;
+    int pts = 0;
 
 private:
     int m_max_reconnect = 100;

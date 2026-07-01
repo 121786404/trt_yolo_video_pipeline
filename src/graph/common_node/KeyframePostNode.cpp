@@ -7,7 +7,7 @@ namespace Node {
 KeyframePostNode::KeyframePostNode(const std::string &name,
                                    const std::string &client_url,
                                    const std::string &post_url,
-                                   int64              post_cycle)
+                                   int64_t            post_cycle)
     : m_client(client_url),
       Node(name, GraphCore::NODE_TYPE::DES_NODE),
       m_client_url(client_url),
@@ -39,11 +39,19 @@ Data::BaseData::ptr KeyframePostNode::handle_data(Data::BaseData::ptr data) {
     }
     auto box_array = data->DETECTBOX_FUTURE.get();
 
-    // 生成json数据
-    auto               image = data->MAT_IMAGE;
-    std::vector<uchar> img_data;
-    cv::imencode(".jpg", image, img_data);
-    std::string img_base64 = encodeBase64(std::string(img_data.begin(), img_data.end()));
+    // 生成json数据：NVJPEG 硬件编码 GPU NV12 → jpg → base64
+    std::vector<uint8_t> img_data;
+    std::string          img_base64;
+    int                  img_w = data->FRAME_WIDTH;
+    int                  img_h = data->FRAME_HEIGHT;
+#ifdef ENABLE_NVJPEG
+    if (data->GPU_NV12) {
+        const uint8_t *y  = (const uint8_t *)data->GPU_NV12->gpu();
+        const uint8_t *uv = y + (size_t)img_w * img_h;
+        if (m_jpeg.encode_nv12(y, uv, img_w, img_h, img_data))
+            img_base64 = encodeBase64(std::string(img_data.begin(), img_data.end()));
+    }
+#endif
 
     auto detect_boxes = json11::Json::array();
     for (auto &box : box_array) {
@@ -55,8 +63,8 @@ Data::BaseData::ptr KeyframePostNode::handle_data(Data::BaseData::ptr data) {
                                                     {"bottom", box.bottom}});
     }
     json11::Json json_data = json11::Json::object{{"img_base64", img_base64},
-                                                  {"img_width", image.cols},
-                                                  {"img_height", image.rows},
+                                                  {"img_width", img_w},
+                                                  {"img_height", img_h},
                                                   {"frame_id", data->FRAME_INDEX},
                                                   {"post_time", Time2Str(time(nullptr))},
                                                   {"detection_boxes", detect_boxes}};

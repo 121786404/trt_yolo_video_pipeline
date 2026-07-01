@@ -85,9 +85,8 @@ void YoloDetectionInfer::pre_process(Data::BatchData::ptr &data) {
     }
     input_tensor->resize(batch_size, m_input_shapes[1], m_input_shapes[2], m_input_shapes[3]);
     output_tensor->resize(batch_size, m_output_shapes[1], m_output_shapes[2]);
-    for (int i = 0; i < batch_size; ++i) {
-        image_to_tensor(data->batch_data[i], input_tensor, i);
-    }
+    // 整个 batch 一次 launch（逐图源参数走 device 数组，天然支持混分辨率）
+    image_to_tensor_batch(data, input_tensor);
 }
 
 void YoloDetectionInfer::infer_process(Data::BatchData::ptr &batch_data) {
@@ -150,64 +149,120 @@ void YoloDetectionInfer::post_process(Data::BatchData::ptr &batch_data) {
 void YoloDetectionInfer::image_to_tensor(Data::BaseData::ptr           &data,
                                          std::shared_ptr<CUDA::Tensor> &tensor,
                                          int                            ibatch) {
-    auto& image = data->MAT_IMAGE;
     cudaSetDevice(m_device_id);
-    cv::Size                input_size(tensor->size(3), tensor->size(2));
+    // NV12 链路：输入为 GPU 上的 NV12 帧（Y + UV 连续，stride = 宽），与主线一致
+    int      w      = data->FRAME_WIDTH;
+    int      h      = data->FRAME_HEIGHT;
+    uint8_t *y_gpu  = (uint8_t *)data->GPU_NV12->gpu();
+    uint8_t *uv_gpu = y_gpu + (size_t)w * h;
+
+    int                     input_w = tensor->size(3);
+    int                     input_h = tensor->size(2);
     CUDATools::AffineMatrix affin_matrix;
-    affin_matrix.compute(image.size(), input_size);
+    affin_matrix.compute(w, h, input_w, input_h);
     // 存放affin_matrix的tensor
     auto affin_matrix_tensor = std::make_shared<CUDA::Tensor>();
     affin_matrix_tensor->resize(sizeof(affin_matrix.d2i) * 2);
-    data->CUDA_AFFINMATRIX_TENSOR=affin_matrix_tensor;
-    data->CUDA_AFFINMATRIX=affin_matrix;
+    data->CUDA_AFFINMATRIX_TENSOR = affin_matrix_tensor;
+    data->CUDA_AFFINMATRIX        = affin_matrix;
 
-    // workspace地址空间有问题 需要修复
-    size_t   size_image    = image.cols * image.rows * 3;
-    size_t   size_matrix   = iLogger::upbound(sizeof(affin_matrix.d2i), 32);
-    auto     workspace     = tensor->get_workspace();
-    uint8_t *gpu_workspace = (uint8_t *)workspace->gpu(size_matrix + size_image);
-    //    float   *affine_matrix_device = (float *)gpu_workspace;
-    uint8_t *image_device = size_matrix + gpu_workspace;
+    // workspace 只需放仿射矩阵的 host 暂存（融合核免去中间 BGR buffer）
+    size_t size_matrix = iLogger::upbound(sizeof(affin_matrix.d2i), 32);
+    auto   workspace   = tensor->get_workspace();
+    float *matrix_host = (float *)workspace->cpu(size_matrix);
+    auto   stream      = tensor->get_stream();
 
-    uint8_t *cpu_workspace      = (uint8_t *)workspace->cpu(size_matrix + size_image);
-    float   *affine_matrix_host = (float *)cpu_workspace;
-    uint8_t *image_host         = size_matrix + cpu_workspace;
-    auto     stream             = tensor->get_stream();
-
-    memcpy(image_host, image.data, size_image);
-    memcpy(affine_matrix_host, affin_matrix.d2i, sizeof(affin_matrix.d2i));
-    checkCudaRuntime(
-        cudaMemcpyAsync(image_device, image_host, size_image, cudaMemcpyHostToDevice, stream));
-
-    checkCudaRuntime(cudaMemcpyAsync(affin_matrix_tensor->gpu(), affine_matrix_host,
+    memcpy(matrix_host, affin_matrix.d2i, sizeof(affin_matrix.d2i));
+    checkCudaRuntime(cudaMemcpyAsync(affin_matrix_tensor->gpu(), matrix_host,
                                      sizeof(affin_matrix.d2i), cudaMemcpyHostToDevice, stream));
 
-    //    checkCudaRuntime(cudaMemcpyAsync(affin_matrix_tensor->gpu(), affine_matrix_device,
-    //                                     sizeof(affin_matrix.d2i), cudaMemcpyDeviceToDevice));
-
-    CUDA::warpAffineBilinearAndNormalizePlaneInvoker(image_device, image.cols * 3, image.cols,
-                                                     image.rows, tensor->gpu<float>(ibatch),
-                                                     input_size.width, input_size.height,
-                                                     affin_matrix_tensor->gpu<float>(), 114,
-                                                     m_normalize, stream);
+    // 融合核：NV12(GPU) 一步完成 仿射缩放(letterbox)+YUV→RGB+归一化+CHW → 输入张量，无中间 BGR
+    CUDA::warpAffineNV12ToTensorInvoker(y_gpu, uv_gpu, w /*linesize*/, w, h,
+                                        tensor->gpu<float>(ibatch), input_w, input_h,
+                                        affin_matrix_tensor->gpu<float>(), 114, m_normalize, stream);
 
     //    tensor->synchronize();
 }
 
-Data::BaseData::ptr YoloDetectionInfer::commit(const Data::BaseData::ptr &data) {
-    // 如果数据添加成功，返回一个promise，否则返回nullptr
-    bool res = m_infer_node->add_data_back(data);
-    if (res) {
-        std::shared_ptr<std::promise<DetectBoxArray>> box_array_promise =
-            std::make_shared<std::promise<DetectBoxArray>>();
-        std::shared_future<DetectBoxArray> box_array_future = box_array_promise->get_future();
-        data->DETECTBOX_FUTURE=box_array_future;
-        data->DETECTBOX_PROMISE=box_array_promise;
-        return data;
-    } else{
-        ErrorL << "数据添加失败";
-        ErrorL << "id: " << data->FRAME_INDEX;
+void YoloDetectionInfer::image_to_tensor_batch(Data::BatchData::ptr          &batch_data,
+                                               std::shared_ptr<CUDA::Tensor> &tensor) {
+    cudaSetDevice(m_device_id);
+    int N = (int)batch_data->batch_data.size();
+    if (N == 0)
+        return;
+    int input_w = tensor->size(3);
+    int input_h = tensor->size(2);
+
+    // 逐图元数据连续布局(device 端): y_ptrs | uv_ptrs | matrices(N*6) | linesizes | src_w | src_h
+    size_t off_y   = 0;
+    size_t off_uv  = off_y + (size_t)N * sizeof(void *);
+    size_t off_mat = off_uv + (size_t)N * sizeof(void *);
+    size_t off_ls  = off_mat + (size_t)N * 6 * sizeof(float);
+    size_t off_sw  = off_ls + (size_t)N * sizeof(int);
+    size_t off_sh  = off_sw + (size_t)N * sizeof(int);
+    size_t total   = off_sh + (size_t)N * sizeof(int);
+
+    auto     workspace = tensor->get_workspace();
+    uint8_t *hbase     = (uint8_t *)workspace->cpu(total);
+    uint8_t *dbase     = (uint8_t *)workspace->gpu(total);
+    auto     stream    = tensor->get_stream();
+
+    const uint8_t **h_y   = (const uint8_t **)(hbase + off_y);
+    const uint8_t **h_uv  = (const uint8_t **)(hbase + off_uv);
+    float          *h_mat = (float *)(hbase + off_mat);
+    int            *h_ls  = (int *)(hbase + off_ls);
+    int            *h_sw  = (int *)(hbase + off_sw);
+    int            *h_sh  = (int *)(hbase + off_sh);
+
+    for (int i = 0; i < N; ++i) {
+        auto    &d = batch_data->batch_data[i];
+        int      w = d->FRAME_WIDTH, h = d->FRAME_HEIGHT;
+        uint8_t *y = (uint8_t *)d->GPU_NV12->gpu();
+        h_y[i]     = y;
+        h_uv[i]    = y + (size_t)w * h;
+        h_ls[i]    = w;
+        h_sw[i]    = w;
+        h_sh[i]    = h;
+
+        CUDATools::AffineMatrix affin;
+        affin.compute(w, h, input_w, input_h);
+        memcpy(h_mat + i * 6, affin.d2i, sizeof(affin.d2i));
+
+        // 后处理 decode 仍需每图的仿射矩阵(GPU)，逐图各存一份
+        auto amt = std::make_shared<CUDA::Tensor>();
+        amt->resize(sizeof(affin.d2i) * 2);
+        memcpy(amt->cpu(), affin.d2i, sizeof(affin.d2i));
+        checkCudaRuntime(cudaMemcpyAsync(amt->gpu(), amt->cpu(), sizeof(affin.d2i),
+                                         cudaMemcpyHostToDevice, stream));
+        d->CUDA_AFFINMATRIX_TENSOR = amt;
+        d->CUDA_AFFINMATRIX        = affin;
     }
+
+    // 一次性把全部逐图元数据传到 device
+    checkCudaRuntime(cudaMemcpyAsync(dbase, hbase, total, cudaMemcpyHostToDevice, stream));
+
+    // 一次 launch 处理整个 batch
+    CUDA::warpAffineNV12ToTensorBatchInvoker(
+        N, (const uint8_t *const *)(dbase + off_y), (const uint8_t *const *)(dbase + off_uv),
+        (const int *)(dbase + off_ls), (const int *)(dbase + off_sw),
+        (const int *)(dbase + off_sh), tensor->gpu<float>(), input_w, input_h,
+        (const float *)(dbase + off_mat), 114, m_normalize, stream);
+}
+
+Data::BaseData::ptr YoloDetectionInfer::commit(const Data::BaseData::ptr &data) {
+    // promise 必须在 add_data_back 之前赋值给 data：worker 一旦 pop 到 data 就会访问
+    // DETECTBOX_PROMISE，若入队后再赋值则存在 worker 提前解引用空指针的竞态。
+    auto box_array_promise = std::make_shared<std::promise<DetectBoxArray>>();
+    data->DETECTBOX_FUTURE  = box_array_promise->get_future();
+    data->DETECTBOX_PROMISE = box_array_promise;
+
+    if (m_infer_node->add_data_back(data)) {
+        return data;
+    }
+    // 入队失败：清掉 promise/future，避免调用方在 future 上永久阻塞
+    data->DETECTBOX_PROMISE = nullptr;
+    data->DETECTBOX_FUTURE  = {};
+    ErrorL << "数据添加失败 id: " << data->FRAME_INDEX;
     return nullptr;
 }
 

@@ -51,6 +51,9 @@ private:
     void image_to_tensor(Data::BaseData::ptr           &data,
                          std::shared_ptr<CUDA::Tensor> &tensor,
                          int                            ibatch);
+    // 批量前处理：整个 batch 一次 launch，逐图源参数(指针/dims/仿射)走 device 数组
+    void image_to_tensor_batch(Data::BatchData::ptr          &batch_data,
+                               std::shared_ptr<CUDA::Tensor> &tensor);
 
 private:
     triton_client::TritonGrpcClient::ptr             m_triton_client;

@@ -6,7 +6,9 @@
 #define VIDEOPIPELINE_INFERIMP_H
 
 #include "Infer.h"
+#include "graph/core/common/ThreadSaveQueue.h"
 #include "graph/core/node/ProcessNode.h"
+#include <atomic>
 #include <future>
 #include <memory>
 #include <string>
@@ -24,6 +26,14 @@ public:
                            int         max_batch_size = 16);
     virtual ~InferInstance();
 
+    // 清空推理队列并设 m_stopping，唤醒所有卡在 Push(BLOCK) 的线程，
+    // 阻止后续 commit() 继续入队。在 pipeline 析构时调用以避免 join() 挂死。
+    void stop_accepting() override;
+
+    // 完全停止推理线程（stop_accepting + m_infer_node->Stop()）。
+    // Pipeline::Wait() 调 YoloDetectPipeline::Stop() 时触发，确保析构前线程已退出。
+    void stop() override;
+
 public:
 protected:
     virtual void pre_process(Data::BatchData::ptr &batch_data) {}
@@ -31,7 +41,9 @@ protected:
     virtual void infer_process(Data::BatchData::ptr &batch_data) {}
 
 protected:
-    GraphCore::Node::ptr m_infer_node;
+    GraphCore::Node::ptr             m_infer_node;
+    GraphCore::ThreadSaveQueue::ptr  m_input_queue;   // 推理入队 BLOCK 队列
+    std::atomic<bool>                m_stopping{false};
 
 protected:
     std::string m_infer_name;

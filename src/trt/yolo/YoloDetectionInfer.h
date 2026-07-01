@@ -50,6 +50,9 @@ private:
     void image_to_tensor(Data::BaseData::ptr           &data,
                          std::shared_ptr<CUDA::Tensor> &tensor,
                          int                            ibatch);
+    // 批量前处理：整个 batch 一次 launch，逐图源参数(指针/dims/仿射)走 device 数组
+    void image_to_tensor_batch(Data::BatchData::ptr          &batch_data,
+                               std::shared_ptr<CUDA::Tensor> &tensor);
 
 private:
     TRT::TRTEngine::ptr                              m_trt_engine;
@@ -61,9 +64,14 @@ private:
     std::vector<int>                                 m_input_shapes;
     std::vector<int>                                 m_output_shapes;
     CUDA::CUStream                                   m_stream = nullptr;
+    float                                           *m_affine_gpu_base = nullptr;  // 本 batch 矩阵区(workspace)的 device 基址
     YoloType                                         m_type;
     bool                                             m_dynamic     = false;
     bool                                             m_has_segmegt = false;
+    // 按名字绑定用：输入/检测输出/proto 输出的 tensor 名（seg 双输出，顺序不固定）
+    std::string                                      m_input_name;
+    std::string                                      m_det_output_name;
+    std::string                                      m_seg_output_name;
     std::vector<int>                                 m_segment_shapes;
     CUDA::Norm                                       m_normalize;
 

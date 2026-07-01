@@ -25,6 +25,7 @@
 #    include <cstdint>
 #    include <string>
 #include <string.h>
+#include <ctime>
 
 /**
  * Decode a base64-encoded string.

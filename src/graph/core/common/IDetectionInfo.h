@@ -5,7 +5,8 @@
 #ifndef VIDEOPIPELINE_IDETECTIONINFO_H
 #define VIDEOPIPELINE_IDETECTIONINFO_H
 
-#include "opencv2/opencv.hpp"
+#include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -37,29 +38,6 @@ public:
                 bestClassId    = i;
             }
         }
-    }
-
-    /**
-     * 缩放坐标 将模型输出的坐标缩放到原始图像尺寸
-     * @param imageShape         模型输入尺寸
-     * @param coords             坐标
-     * @param imageOriginalShape 原始图像尺寸
-     */
-    static void scaleCoords(const cv::Size &imageShape,
-                            cv::Rect       &coords,
-                            const cv::Size &imageOriginalShape) {
-        float gain = std::min((float)imageShape.height / (float)imageOriginalShape.height,
-                              (float)imageShape.width / (float)imageOriginalShape.width);
-
-        int pad[2] = {
-            (int)(((float)imageShape.width - (float)imageOriginalShape.width * gain) / 2.0f),
-            (int)(((float)imageShape.height - (float)imageOriginalShape.height * gain) / 2.0f)};
-
-        coords.x = (int)std::round(((float)(coords.x - pad[0]) / gain));
-        coords.y = (int)std::round(((float)(coords.y - pad[1]) / gain));
-
-        coords.width  = (int)std::round(((float)coords.width / gain));
-        coords.height = (int)std::round(((float)coords.height / gain));
     }
 
     /**

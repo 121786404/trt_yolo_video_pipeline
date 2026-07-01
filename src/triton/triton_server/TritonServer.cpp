@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <functional>
 #include <future>
+#include <iostream>  // std::cerr（原先靠 opencv 头间接引入，去 opencv 后需显式包含）
 #include <memory>
 #include <numeric>
 #include <sstream>
