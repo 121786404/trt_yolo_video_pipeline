@@ -14,7 +14,7 @@
 #include "logger.h"
 #include <cassert>
 
-namespace toolkit {
+namespace video_pipeline::utils {
 
 class Ticker {
 public:
@@ -73,77 +73,15 @@ private:
     LogContextCapture _ctx;
 };
 
-class SmoothTicker {
-public:
-    /**
-     * 此对象用于生成平滑的时间戳
-     * @param reset_ms 时间戳重置间隔，没间隔reset_ms毫秒, 生成的时间戳会同步一次系统时间戳
-     */
-    SmoothTicker(uint64_t reset_ms = 10000) {
-        _reset_ms = reset_ms;
-        _ticker.resetTime();
-    }
-
-    ~SmoothTicker() {}
-
-    /**
-     * 返回平滑的时间戳，防止由于网络抖动导致时间戳不平滑
-     */
-    uint64_t elapsedTime() {
-        auto now_time = _ticker.elapsedTime();
-        if (_first_time == 0) {
-            if (now_time < _last_time) {
-                auto   last_time   = _last_time - _time_inc;
-                double elapse_time = (now_time - last_time);
-                _time_inc += (elapse_time / ++_pkt_count) / 3;
-                auto ret_time = last_time + _time_inc;
-                _last_time    = (uint64_t)ret_time;
-                return (uint64_t)ret_time;
-            }
-            _first_time = now_time;
-            _last_time  = now_time;
-            _pkt_count  = 0;
-            _time_inc   = 0;
-            return now_time;
-        }
-
-        auto elapse_time = (now_time - _first_time);
-        _time_inc += elapse_time / ++_pkt_count;
-        auto ret_time = _first_time + _time_inc;
-        if (elapse_time > _reset_ms) {
-            _first_time = 0;
-        }
-        _last_time = (uint64_t)ret_time;
-        return (uint64_t)ret_time;
-    }
-
-    /**
-     * 时间戳重置为0开始
-     */
-    void resetTime() {
-        _first_time = 0;
-        _pkt_count  = 0;
-        _ticker.resetTime();
-    }
-
-private:
-    double   _time_inc   = 0;
-    uint64_t _first_time = 0;
-    uint64_t _last_time  = 0;
-    uint64_t _pkt_count  = 0;
-    uint64_t _reset_ms;
-    Ticker   _ticker;
-};
-
 #if !defined(NDEBUG)
-#    define TimeTicker() toolkit::Ticker __ticker(0, WarnL, true)
-#    define TimeTicker1(tm) toolkit::Ticker __ticker1(tm, WarnL, true)
-#    define TimeTicker2(tm, log) toolkit::Ticker __ticker2(tm, log, true)
+#    define TimeTicker() video_pipeline::utils::Ticker __ticker(0, WarnL, true)
+#    define TimeTicker1(tm) video_pipeline::utils::Ticker __ticker1(tm, WarnL, true)
+#    define TimeTicker2(tm, log) video_pipeline::utils::Ticker __ticker2(tm, log, true)
 #else
 #    define TimeTicker()
 #    define TimeTicker1(tm)
 #    define TimeTicker2(tm, log)
 #endif
 
-} /* namespace toolkit */
+} /* namespace video_pipeline::utils */
 #endif /* UTIL_TIMETICKER_H_ */

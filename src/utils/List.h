@@ -14,7 +14,7 @@
 #include <list>
 #include <type_traits>
 
-namespace toolkit {
+namespace video_pipeline::utils {
 
 #if 0
 template<typename T>
@@ -214,5 +214,5 @@ public:
 
 #endif
 
-} /* namespace toolkit */
+} /* namespace video_pipeline::utils */
 #endif  // ZLTOOLKIT_LIST_H

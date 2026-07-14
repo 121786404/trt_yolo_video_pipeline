@@ -18,7 +18,6 @@ set(CUDA_LIBS ${CUDA_LIBS} cuda cublas cudart cudnn)
 
 # === cuOSD: 文字后端用 stb(自包含,免装 pango/cairo)，并把 cuosd 目录加入 include 路径 ===
 add_definitions(-DENABLE_TEXT_BACKEND_STB)
-include_directories(${CMAKE_SOURCE_DIR}/src/cuda_kernels/cuosd)
 
 # === 视频编解码头/库 ===
 # NV: vendored Video Codec SDK(NVENC/NVDEC 原生头 + 链接桩，不依赖 ffnvcodec)。
@@ -32,11 +31,15 @@ endif()
 
 # 把所有的cu文件都编译成一个动态库
 file(GLOB_RECURSE CU_SRC
-        ${CMAKE_SOURCE_DIR}/src/cuda_kernels/*.cu
-        ${CMAKE_SOURCE_DIR}/src/cuda_kernels/*.cpp
-        ${CMAKE_SOURCE_DIR}/src/cuda_kernels/*.cc
+        ${CMAKE_SOURCE_DIR}/src/graph/cuda/*.cu
+        ${CMAKE_SOURCE_DIR}/src/graph/cuda/*.cpp
+        ${CMAKE_SOURCE_DIR}/src/graph/cuda/*.cc
         )
 cuda_add_library(cuda_lib SHARED ${CU_SRC})
+target_include_directories(cuda_lib PRIVATE
+        ${CMAKE_SOURCE_DIR}/include
+        ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_SOURCE_DIR}/src/graph/cuda/cuosd)
 # === 给 cpp_lib 挂 CUDA driver + 编解码库 ===
 # 注：ENABLE_NVENC/ENABLE_NVDEC 已在顶层 CMakeLists 全局定义(布局一致性)，此处不再重复。
 target_include_directories(cpp_lib PRIVATE ${CUDA_TOOLKIT_ROOT_DIR}/include)

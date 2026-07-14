@@ -56,7 +56,7 @@
  * Note that this function does not work for dates < 1/1/1970, it is solely
  * designed to work with what time(NULL) may return, and to support Redis
  * logging of the dates, it's not really a complete implementation. */
-namespace toolkit {
+namespace video_pipeline::utils {
 static int  _daylight_active;
 static long _current_timezone;
 
@@ -170,4 +170,4 @@ void local_time_init() {
     struct tm *aux   = localtime(&t);
     _daylight_active = aux->tm_isdst;
 }
-}  // namespace toolkit
+}  // namespace video_pipeline::utils

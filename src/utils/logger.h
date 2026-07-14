@@ -22,7 +22,7 @@
 #include "List.h"
 #include "semaphore.h"
 
-namespace toolkit {
+namespace video_pipeline::utils {
 
 class LogContext;
 class LogChannel;
@@ -412,37 +412,37 @@ public:
 extern Logger *g_defaultLogger;
 
 //用法: DebugL << 1 << "+" << 2 << '=' << 3;
-#define WriteL(level) ::toolkit::LogContextCapture(::toolkit::getLogger(), level, __FILE__, __FUNCTION__, __LINE__)
-#define TraceL WriteL(::toolkit::LTrace)
-#define DebugL WriteL(::toolkit::LDebug)
-#define InfoL WriteL(::toolkit::LInfo)
-#define WarnL WriteL(::toolkit::LWarn)
-#define ErrorL WriteL(::toolkit::LError)
+#define WriteL(level) ::video_pipeline::utils::LogContextCapture(::video_pipeline::utils::getLogger(), level, __FILE__, __FUNCTION__, __LINE__)
+#define TraceL WriteL(::video_pipeline::utils::LTrace)
+#define DebugL WriteL(::video_pipeline::utils::LDebug)
+#define InfoL WriteL(::video_pipeline::utils::LInfo)
+#define WarnL WriteL(::video_pipeline::utils::LWarn)
+#define ErrorL WriteL(::video_pipeline::utils::LError)
 
 //只能在虚继承BaseLogFlagInterface的类中使用
-#define WriteF(level) ::toolkit::LogContextCapture(::toolkit::getLogger(), level, __FILE__, __FUNCTION__, __LINE__, getLogFlag())
-#define TraceF WriteF(::toolkit::LTrace)
-#define DebugF WriteF(::toolkit::LDebug)
-#define InfoF WriteF(::toolkit::LInfo)
-#define WarnF WriteF(::toolkit::LWarn)
-#define ErrorF WriteF(::toolkit::LError)
+#define WriteF(level) ::video_pipeline::utils::LogContextCapture(::video_pipeline::utils::getLogger(), level, __FILE__, __FUNCTION__, __LINE__, getLogFlag())
+#define TraceF WriteF(::video_pipeline::utils::LTrace)
+#define DebugF WriteF(::video_pipeline::utils::LDebug)
+#define InfoF WriteF(::video_pipeline::utils::LInfo)
+#define WarnF WriteF(::video_pipeline::utils::LWarn)
+#define ErrorF WriteF(::video_pipeline::utils::LError)
 
 //用法: PrintD("%d + %s = %c", 1 "2", 'c');
-#define PrintLog(level, ...) ::toolkit::LoggerWrapper::printLog(::toolkit::getLogger(), level, __FILE__, __FUNCTION__, __LINE__, ##__VA_ARGS__)
-#define PrintT(...) PrintLog(::toolkit::LTrace, ##__VA_ARGS__)
-#define PrintD(...) PrintLog(::toolkit::LDebug, ##__VA_ARGS__)
-#define PrintI(...) PrintLog(::toolkit::LInfo, ##__VA_ARGS__)
-#define PrintW(...) PrintLog(::toolkit::LWarn, ##__VA_ARGS__)
-#define PrintE(...) PrintLog(::toolkit::LError, ##__VA_ARGS__)
+#define PrintLog(level, ...) ::video_pipeline::utils::LoggerWrapper::printLog(::video_pipeline::utils::getLogger(), level, __FILE__, __FUNCTION__, __LINE__, ##__VA_ARGS__)
+#define PrintT(...) PrintLog(::video_pipeline::utils::LTrace, ##__VA_ARGS__)
+#define PrintD(...) PrintLog(::video_pipeline::utils::LDebug, ##__VA_ARGS__)
+#define PrintI(...) PrintLog(::video_pipeline::utils::LInfo, ##__VA_ARGS__)
+#define PrintW(...) PrintLog(::video_pipeline::utils::LWarn, ##__VA_ARGS__)
+#define PrintE(...) PrintLog(::video_pipeline::utils::LError, ##__VA_ARGS__)
 
 //用法: LogD(1, "+", "2", '=', 3);
 //用于模板实例化的原因，如果每次打印参数个数和类型不一致，可能会导致二进制代码膨胀
-#define LogL(level, ...) ::toolkit::LoggerWrapper::printLogArray(::toolkit::getLogger(), (LogLevel)level, __FILE__, __FUNCTION__, __LINE__, ##__VA_ARGS__)
-#define LogT(...) LogL(::toolkit::LTrace, ##__VA_ARGS__)
-#define LogD(...) LogL(::toolkit::LDebug, ##__VA_ARGS__)
-#define LogI(...) LogL(::toolkit::LInfo, ##__VA_ARGS__)
-#define LogW(...) LogL(::toolkit::LWarn, ##__VA_ARGS__)
-#define LogE(...) LogL(::toolkit::LError, ##__VA_ARGS__)
+#define LogL(level, ...) ::video_pipeline::utils::LoggerWrapper::printLogArray(::video_pipeline::utils::getLogger(), (LogLevel)level, __FILE__, __FUNCTION__, __LINE__, ##__VA_ARGS__)
+#define LogT(...) LogL(::video_pipeline::utils::LTrace, ##__VA_ARGS__)
+#define LogD(...) LogL(::video_pipeline::utils::LDebug, ##__VA_ARGS__)
+#define LogI(...) LogL(::video_pipeline::utils::LInfo, ##__VA_ARGS__)
+#define LogW(...) LogL(::video_pipeline::utils::LWarn, ##__VA_ARGS__)
+#define LogE(...) LogL(::video_pipeline::utils::LError, ##__VA_ARGS__)
 
-} /* namespace toolkit */
+} /* namespace video_pipeline::utils */
 #endif /* UTIL_LOGGER_H_ */

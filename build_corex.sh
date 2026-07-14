@@ -8,7 +8,7 @@
 #   - 视频解码  : corex nvviddec(IxDecoder，无 parser 轮询模型) + libnvcuvid
 #   - 图像编码  : corex libnvjpeg(NVJPEG 关键帧)
 #   - 视频编码  : corex 无 NVENC -> 关闭(录制/推流类用例不构建)
-# 构建配置：Release + ENABLE_COREX/CUDA/TENSORRT/TEST=ON、ENABLE_TRITON=OFF(按需另开)。
+# 构建配置：Release + ENABLE_COREX/TEST/TRITON/NVENC=ON。
 # 脚本以自身所在目录为工程根。
 #
 # 用法:
@@ -57,8 +57,6 @@ CXX_FLAGS=""
 cmake -S . -B "$BUILD_DIR" \
     -DCMAKE_BUILD_TYPE=Release \
     -DENABLE_COREX=ON \
-    -DENABLE_CUDA=ON \
-    -DENABLE_TENSORRT=ON \
     -DENABLE_TEST=ON \
     -DENABLE_TRITON=ON \
     -DENABLE_NVENC=ON \

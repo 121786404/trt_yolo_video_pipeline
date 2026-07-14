@@ -72,7 +72,7 @@ int uv_exepath(char *buffer, int *size) {
 
 using namespace std;
 
-namespace toolkit {
+namespace video_pipeline::utils {
 
 static constexpr char CCH[] = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
@@ -650,5 +650,5 @@ void Creator::onDestoryException(const type_info &info, const exception &ex) {
     ErrorL << "Invoke " << demangle(info.name()) << "::onDestory throw a exception: " << ex.what();
 }
 
-}  // namespace toolkit
+}  // namespace video_pipeline::utils
 

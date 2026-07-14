@@ -4,7 +4,7 @@
 #include <functional>
 #include <tuple>
 
-namespace toolkit {
+namespace video_pipeline::utils {
 
 template <typename T>
 struct function_traits;
@@ -49,6 +49,6 @@ FUNCTION_TRAITS(const volatile)
 template <typename Callable>
 struct function_traits : function_traits<decltype(&Callable::operator())> {};
 
-} /* namespace toolkit */
+} /* namespace video_pipeline::utils */
 
 #endif /* SRC_UTIL_FUNCTION_TRAITS_H_ */

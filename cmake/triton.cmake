@@ -20,12 +20,12 @@ if (ENABLE_TRITON_CLIENT)
     link_directories(${triton_lib_path}/lib)
 
 
-    # client 用例(尤其 yolo_pipeline)依赖 triton_infer 里的 YoloDetectionInfer/YoloDetectPipeline，
-    # 它们通过 triton client 做远程推理，故一并编进 client 的 triton_cpp_lib。
-    file(GLOB_RECURSE TRITON_SRC  ${CMAKE_SOURCE_DIR}/src/triton/triton_client/*.cpp
-                                  ${CMAKE_SOURCE_DIR}/src/triton/triton_infer/*.cpp)
-    file(GLOB_RECURSE TRITON_cc  ${CMAKE_SOURCE_DIR}/src/triton/triton_client/*.cc)
+    # Triton client 实现通过远程服务完成推理。
+    file(GLOB_RECURSE TRITON_SRC  ${CMAKE_SOURCE_DIR}/src/graph/infer/triton/client/*.cpp)
+    file(GLOB_RECURSE TRITON_cc  ${CMAKE_SOURCE_DIR}/src/graph/infer/triton/client/*.cc)
     add_library(triton_cpp_lib SHARED ${TRITON_SRC} ${TRITON_cc})
+    target_include_directories(triton_cpp_lib PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(triton_cpp_lib PUBLIC cpp_lib)
 
 
     add_executable(test_triton_http_client test/test_triton_http_demo.cpp)
@@ -53,17 +53,20 @@ if (ENABLE_TRITON_CLIENT)
             ${local_libs}
     )
 
-    add_executable(test_triton_yolo_pipeline test/test_triton_yolo_pipeline.cpp)
-    target_link_libraries(test_triton_yolo_pipeline
-            triton_cpp_lib
-            protobuf
-            grpcclient
-            httpclient
-            cpp_lib
-            cuda_lib
-            ${CUDA_LIBS}
-            ${local_libs}
-    )
+    if (ENABLE_TEST)
+        add_executable(test_triton_yolo_pipeline test/test_triton_yolo_pipeline.cpp)
+        target_link_libraries(test_triton_yolo_pipeline
+                test_pipeline_support
+                triton_cpp_lib
+                protobuf
+                grpcclient
+                httpclient
+                cpp_lib
+                cuda_lib
+                ${CUDA_LIBS}
+                ${local_libs}
+        )
+    endif()
 
 
 endif ()
@@ -82,9 +85,12 @@ if (ENABLE_TRITON_SERVER)
     add_compile_definitions(TRITON_MIN_COMPUTE_CAPABILITY=0.0)
 
     # server 段独立库名(避免与 client 段的 triton_cpp_lib 同名冲突——两者可同时启用)
-    file(GLOB_RECURSE TRITON_SERVER_SRC  ${CMAKE_SOURCE_DIR}/src/triton/triton_server/*.cpp)
-    file(GLOB_RECURSE TRITON_SERVER_cc   ${CMAKE_SOURCE_DIR}/src/triton/triton_server/*.cc)
+    file(GLOB_RECURSE TRITON_SERVER_SRC  ${CMAKE_SOURCE_DIR}/src/graph/infer/triton/server/*.cpp)
+    file(GLOB_RECURSE TRITON_SERVER_cc   ${CMAKE_SOURCE_DIR}/src/graph/infer/triton/server/*.cc)
     add_library(triton_server_lib SHARED ${TRITON_SERVER_SRC} ${TRITON_SERVER_cc})
+    target_include_directories(triton_server_lib
+            PUBLIC ${CMAKE_SOURCE_DIR}/include
+            PRIVATE ${CMAKE_SOURCE_DIR}/src)
 
 
     add_executable(test_triton_server_demo test/test_triton_server_demo.cpp)
@@ -100,4 +106,3 @@ if (ENABLE_TRITON_SERVER)
 
 
 endif ()
-

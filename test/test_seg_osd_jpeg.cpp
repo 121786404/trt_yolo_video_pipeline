@@ -1,31 +1,30 @@
 //
 // 分割版：单卡 N 路解码 + yolov8-seg 推理 + cuOSD 画框/掩码 + NVJPEG 每秒抽 1 帧存 jpg。
-// 与 test_detect_osd_jpeg 唯一区别：YoloType::V8Seg + 用 seg 引擎(双输出:检测 + proto)。
 // 注意：README 标注 yolov8-seg 后处理尚未完全跑通，本用例用于验证/调试分割链路。
 //
 // 用法: ./test_seg_osd_jpeg [stream_num=1] [instance_num=1] [video] [seg_engine] [out_dir] [interval_sec=1.0]
 //   seg_engine : yolov8-seg 引擎(默认 yolov8n-seg.640x352.b32.engine，需先用 onnx2engine.sh 转)
 //
-#include "infer/MultipleInferenceInstances.h"
-#include "trt/yolo/YoloDetectJpegPipeline.h"
-#include "trt/yolo/YoloDetectionInfer.h"
+#include "graph/infer/core/MultipleInferenceInstances.h"
+#include "support/pipeline/YoloDetectJpegPipeline.h"
+#include "graph/infer/trt/YoloInfer.h"
+#include "utils/SignalHandler.h"
 
-#include <chrono>
-#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <memory>
 #include <string>
-#include <thread>
+#include <system_error>
 #include <vector>
 
 int main(int argc, char **argv) {
+    video_pipeline::utils::installTerminationSignalHandlers();
     int         stream_num   = argc > 1 ? std::atoi(argv[1]) : 1;
     int         instance_num = argc > 2 ? std::atoi(argv[2]) : 1;
     std::string input_url    = argc > 3 ? argv[3] : "resource/test_video/car_test_1080p.mp4";
     std::string model_path   = argc > 4 ? argv[4] : "resource/models/yolov8n-seg.640x352.b32.engine";
-    std::string out_dir      = argc > 5 ? argv[5] : "./seg_jpeg_out";
+    std::string out_dir      = argc > 5 ? argv[5] : "output/test_seg_osd_jpeg";
     double      interval_sec = argc > 6 ? std::atof(argv[6]) : 1.0;
     std::string label_path   = "resource/labels/coco.labels";
 
@@ -37,11 +36,10 @@ int main(int argc, char **argv) {
     std::filesystem::create_directories(out_dir, ec);
 
     std::vector<int> device_list(instance_num, 0);
-    auto             type = infer::YoloType::V8Seg;  // 分割模型
 
     auto trt_instance =
-        std::make_shared<infer::MultipleInferenceInstances<infer::YoloDetectionInfer>>(
-            "seg_inst", device_list, model_path, label_path, type, config_threshold,
+        std::make_shared<video_pipeline::infer::MultipleInferenceInstances<video_pipeline::infer::YoloInfer>>(
+            "seg_inst", device_list, model_path, label_path, config_threshold,
             nms_threshold, max_batch_size);
     if (!trt_instance->init()) {
         std::cout << "init failed" << std::endl;
@@ -52,26 +50,27 @@ int main(int argc, char **argv) {
               << model_path << "\n     解码+seg推理+OSD(框+掩码)+NVJPEG(每 " << interval_sec
               << "s 存1帧) -> " << out_dir << " ====" << std::endl;
 
-    std::vector<pipeline::YoloDetectJpegPipeline::ptr> pipes;
+    std::vector<video_pipeline::graph::YoloDetectJpegPipeline::ptr> pipes;
     pipes.reserve(stream_num);
     for (int i = 0; i < stream_num; ++i) {
-        auto p = std::make_shared<pipeline::YoloDetectJpegPipeline>(
+        auto p = std::make_shared<video_pipeline::graph::YoloDetectJpegPipeline>(
             "seg_" + std::to_string(i), input_url, trt_instance, out_dir, interval_sec);
         p->Start();
         pipes.push_back(p);
     }
 
     std::cout << stream_num << " 路已启动。Ctrl-C 结束。" << std::endl;
-    while (true) {
-        std::this_thread::sleep_for(std::chrono::seconds(1));
-    }
+    video_pipeline::utils::waitForTerminationSignal();
 
-    for (auto &p : pipes)
+    for (auto &p : pipes) {
         p->Stop();
+    }
     int n = 0;
-    for (auto &e : std::filesystem::directory_iterator(out_dir, ec))
-        if (e.path().extension() == ".jpg")
+    for (auto &e : std::filesystem::directory_iterator(out_dir, ec)) {
+        if (e.path().extension() == ".jpg") {
             ++n;
+        }
+    }
     std::cout << "已结束。共保存 " << n << " 张 jpg 到 " << out_dir << std::endl;
     return 0;
 }

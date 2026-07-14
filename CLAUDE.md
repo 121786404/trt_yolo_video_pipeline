@@ -24,7 +24,7 @@ Both scripts share the same arguments:
 `build_corex.sh` is identical in usage. Build type is Release. There is no test framework / lint step — "tests" are standalone executables under `test/` (see CMake targets below).
 
 ### Key CMake options (`CMakeLists.txt`)
-- `ENABLE_CUDA` (ON), `ENABLE_TENSORRT` (toggled ON by scripts), `ENABLE_TEST` (ON), `ENABLE_TRITON` (ON), `ENABLE_NVENC` (gated; record/push targets only built when ON), `ENABLE_COREX`.
+- CUDA and TensorRT are required. Optional switches are `ENABLE_TEST` (ON), `ENABLE_TRITON` (ON), `ENABLE_NVENC` (gated; record/push targets only built when ON), and `ENABLE_COREX`.
 - Triton has two independent sub-options `ENABLE_TRITON_CLIENT` / `ENABLE_TRITON_SERVER`, both default ON under `ENABLE_TRITON`. CLIENT builds `triton_cpp_lib` (remote gRPC/HTTP inference via `vendor/triton_client`); SERVER builds `triton_server_lib` (in-process Triton server via `/opt/tritonserver`). Distinct lib names so both can be enabled simultaneously. Server uses `TRITON_MIN_COMPUTE_CAPABILITY=0.0` to let Corex GPUs pass Triton's compute-capability gate.
 
 ### Libraries produced (cmake/)
@@ -72,7 +72,7 @@ Corex builds land in `build_corex/` instead of `build/`.
 ### Graph / Node model (`src/graph`)
 The pipeline is a **directed acyclic graph of nodes**, each running its own worker thread. Design adapted from `video_pipe_c`.
 - `GraphCore::Node` (`src/graph/core/node/ProcessNode.h`) is the base. Node types: `SRC_NODE`, `MID_NODE`, `DES_NODE`. Nodes connect via `add_input(tag, queue)` / `add_output(tag, queue)` using shared `ThreadSaveQueue`s; all of a node's input queues share one condition variable, so any input wakes the worker.
-- Data flows as `Data::BaseData::ptr` through queues. Data/control type tags live in `src/graph/core/common/` (`BaseData.h`, `ControlData.h`, `DataNameDefine.h`, `DetectionBox.h`, etc.).
+- Data flows as `Data::BaseData::ptr` through queues. Data/control types live in `src/graph/core/common/` (`BaseData.h`, `ControlData.h`, `DetectionBox.h`, etc.).
 - `pipeline::Pipeline` (`src/graph/pipeline/Pipeline.h`) is the orchestration base. Subclasses build the node graph and wiring in their `Init()`; `Start()`/`Stop()` drive all node threads.
 
 ### Reusable nodes
@@ -87,7 +87,7 @@ The pipeline is a **directed acyclic graph of nodes**, each running its own work
 See README.md for a ~30-line end-to-end usage example (build `MultipleInferenceInstances` → `YoloDetectPipeline` → `Start()`).
 
 ### CUDA kernels (`src/cuda_kernels`)
-Preprocess/postprocess kernels, cuda_tools (`Tensor`, `MixMemory`, `AffineMatrix`), and `cuosd` for on-GPU text/box drawing (uses bundled `stb_truetype`, no pango/cairo dependency).
+Preprocess/postprocess kernels, cuda_tools (`GpuImage`, `GpuTensor`, `GpuMemory`, `GpuWorkspace`, `AffineMatrix`), and `cuosd` for on-GPU text/box drawing (uses bundled `stb_truetype`, no pango/cairo dependency).
 
 ## Model conversion
 Use ONNX + `trtexec`. Helper script: `tools/onnx2trtengine.sh` (edit dynamic shape / quantization precision / max batch). Sample models in `resource/models`, labels in `resource/labels`, test media in `resource/test_video` and `resource/test_img`.

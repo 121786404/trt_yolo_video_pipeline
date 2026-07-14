@@ -11,9 +11,9 @@
 #include "util.h"
 #include "NoticeCenter.h"
 
-namespace toolkit {
+namespace video_pipeline::utils {
 
 INSTANCE_IMP(NoticeCenter)
 
-} /* namespace toolkit */
+} /* namespace video_pipeline::utils */
 

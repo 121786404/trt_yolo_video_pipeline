@@ -29,7 +29,7 @@
 #    include <cerrno>
 #endif  // defined(_WIN32)
 
-namespace toolkit {
+namespace video_pipeline::utils {
 
 static const char *uv__unknown_err_code(int err) {
     static char buf[32];
@@ -184,4 +184,4 @@ const char *get_uv_errmsg(bool netErr) {
     return uv_strerror(get_uv_error(netErr));
 }
 
-}  // namespace toolkit
+}  // namespace video_pipeline::utils

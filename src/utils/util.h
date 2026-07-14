@@ -50,9 +50,9 @@ class_name &class_name::Instance() { \
     return s_instance_ref; \
 }
 
-namespace toolkit {
+namespace video_pipeline::utils {
 
-#define StrPrinter ::toolkit::_StrPrinter()
+#define StrPrinter ::video_pipeline::utils::_StrPrinter()
 class _StrPrinter : public std::string {
 public:
     _StrPrinter() {}
@@ -431,5 +431,5 @@ public:
     using Ptr = std::shared_ptr<AnyStorage>;
 };
 
-}  // namespace toolkit
+}  // namespace video_pipeline::utils
 #endif /* UTIL_UTIL_H_ */

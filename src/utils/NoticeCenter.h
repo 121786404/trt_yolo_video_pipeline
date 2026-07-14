@@ -21,7 +21,7 @@
 #include "util.h"
 #include "function_traits.h"
 
-namespace toolkit {
+namespace video_pipeline::utils {
 
 class EventDispatcher {
 public:
@@ -196,5 +196,5 @@ public:
 
 #define NOTICE_EMIT(types, ...) NoticeHelper<void(types)>::emit(__VA_ARGS__)
 
-} /* namespace toolkit */
+} /* namespace video_pipeline::utils */
 #endif /* SRC_UTIL_NOTICECENTER_H_ */

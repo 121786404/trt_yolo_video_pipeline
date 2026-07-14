@@ -2,15 +2,17 @@
 // Created by Lenovo on 24-7-12.
 //
 
-#include "triton/triton_client/TritonHttpClient.h"
+#include "graph/infer/triton/client/TritonHttpClient.h"
 
-
+#include <iostream>
+#include <memory>
+#include <string>
 
 int main() {
 
     std::string url = "localhost:8000";
 
-    triton_client::TritonHttpClient::ptr client = std::make_shared<triton_client::TritonHttpClient>();
+    video_pipeline::infer::triton::TritonHttpClient::ptr client = std::make_shared<video_pipeline::infer::triton::TritonHttpClient>();
     client->init_client(url, false);
     std::string repository_index = client->get_repository_index();
     std::cout << repository_index << std::endl;

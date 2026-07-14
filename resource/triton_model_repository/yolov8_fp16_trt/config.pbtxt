@@ -11,11 +11,10 @@ input [
 ]
 
 output [
-  {
-    name: "output0"
-    data_type: TYPE_FP32
-    dims: [ 4620, 84 ]
-  }
+  { name: "num_dets" data_type: TYPE_INT32 dims: [ 1 ] },
+  { name: "det_boxes" data_type: TYPE_FP32 dims: [ 100, 4 ] },
+  { name: "det_scores" data_type: TYPE_FP32 dims: [ 100 ] },
+  { name: "det_classes" data_type: TYPE_INT32 dims: [ 100 ] }
 ]
 
 dynamic_batching {

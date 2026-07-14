@@ -497,7 +497,7 @@
     XX(EHOSTDOWN, "host is down")                                                                  \
     XX(EREMOTEIO, "remote I/O error")
 
-namespace toolkit {
+namespace video_pipeline::utils {
 
 typedef enum {
 #define XX(code, _) UV_##code = UV__##code,
@@ -514,6 +514,6 @@ int get_uv_error(bool netErr = true);
 // netErr参数在windows平台下才有效
 const char *get_uv_errmsg(bool netErr = true);
 
-}  // namespace toolkit
+}  // namespace video_pipeline::utils
 
 #endif /* UV_ERRNO_H_ */

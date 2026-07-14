@@ -10,33 +10,36 @@
 //   instance_num : 推理实例数(都在 GPU0，默认 1)
 //
 // 基准结论(单张 A40, 720p, yolov8s 640x352 静态 batch=32, fp16)：~2196 fps(算力上限 2721
-// 的 81%)。关键优化：① 修 BLOCK 队列死锁；② 每实例独立 CUDA stream；③ MixMemory 改
+// 的 81%)。关键优化：① 修 BLOCK 队列死锁；② 每实例独立 CUDA stream；③ GpuAllocator 使用
 // cudaMallocAsync(默认池+release阈值MAX) 消除每帧分配的设备级同步 + NV12 稳定指针复用池；
 // ④ 静态 batch=32 + 攒批(get_input_datas 等到攒满再推) + 【单实例】。
 //   单实例反而比多实例快：多实例多线程抢同一 primary context 的发核锁(nsys 显示 cuLaunchKernel
 //   81% 阻塞)，单实例无争用、batch 又被攒满，直接冲到算力上限。CUDA Graph 在此无收益(发核串行
 //   是多实例才有的问题)，已不用。
 //
-#include "graph/common_node/FpsCountNode.h"  // 全局 g_inferred / g_dropped
-#include "infer/MultipleInferenceInstances.h"
-#include "trt/yolo/YoloDetectBenchPipeline.h"
-#include "trt/yolo/YoloDetectionInfer.h"
+#include "support/node/FpsCountNode.h"  // 全局 g_inferred / g_dropped
+#include "graph/infer/core/MultipleInferenceInstances.h"
+#include "support/pipeline/YoloDetectBenchPipeline.h"
+#include "graph/infer/trt/YoloInfer.h"
+#include "utils/SignalHandler.h"
 
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
 
 int main(int argc, char **argv) {
+    video_pipeline::utils::installTerminationSignalHandlers();
     int         stream_num   = argc > 1 ? std::atoi(argv[1]) : 96;
     int         instance_num = argc > 2 ? std::atoi(argv[2]) : 1;
-    std::string input_url    = argc > 3 ? argv[3] : "resource/test_video/car_test.mp4";
+    std::string input_url    = argc > 3 ? argv[3] : "resource/test_video/car_test_1080p.mp4";
     // 默认用【静态 batch=32】引擎。需先用 trtexec 以 min=opt=max=32x3x352x640 转出。
-    std::string model_path = argc > 4 ? argv[4] : "resource/models/yolov8s.640x352.b32.engine";
+    std::string model_path = argc > 4 ? argv[4] : "resource/models/yolo/yolov8/yolov8s.640x352.dynamic_b32.engine";
     std::string label_path = "resource/labels/coco.labels";
 
     int   max_batch_size   = 32;
@@ -45,11 +48,10 @@ int main(int argc, char **argv) {
 
     // 单卡：所有推理实例都在 device 0（绝不跨卡）。
     std::vector<int> device_list(instance_num, 0);
-    auto             type = infer::YoloType::V8;
 
     auto trt_instance =
-        std::make_shared<infer::MultipleInferenceInstances<infer::YoloDetectionInfer>>(
-            "bench_inst", device_list, model_path, label_path, type, config_threshold,
+        std::make_shared<video_pipeline::infer::MultipleInferenceInstances<video_pipeline::infer::YoloInfer>>(
+            "bench_inst", device_list, model_path, label_path, config_threshold,
             nms_threshold, max_batch_size);
     if (!trt_instance->init()) {
         std::cout << "init failed" << std::endl;
@@ -59,10 +61,10 @@ int main(int argc, char **argv) {
     std::cout << "==== 基准: " << stream_num << " 路 / " << instance_num
               << " 个推理实例(GPU0) / " << model_path << " ====" << std::endl;
 
-    std::vector<pipeline::YoloDetectBenchPipeline::ptr> pipes;
+    std::vector<video_pipeline::graph::YoloDetectBenchPipeline::ptr> pipes;
     pipes.reserve(stream_num);
     for (int i = 0; i < stream_num; ++i) {
-        auto p = std::make_shared<pipeline::YoloDetectBenchPipeline>(
+        auto p = std::make_shared<video_pipeline::graph::YoloDetectBenchPipeline>(
             "path_" + std::to_string(i), input_url, trt_instance);
         p->Start();
         pipes.push_back(p);
@@ -78,7 +80,7 @@ int main(int argc, char **argv) {
         long prev_inf = 0, prev_drop = 0;
         while (running.load()) {
             std::this_thread::sleep_for(std::chrono::seconds(2));
-            long inf = Node::g_inferred.load(), drop = Node::g_dropped.load();
+            long inf = video_pipeline::graph::g_inferred.load(), drop = video_pipeline::graph::g_dropped.load();
             long d_inf = inf - prev_inf, d_drop = drop - prev_drop;
             prev_inf = inf;
             prev_drop = drop;
@@ -92,14 +94,14 @@ int main(int argc, char **argv) {
     });
 #endif
 
-    // 一直运行，由外部 Ctrl-C / kill / timeout 结束。
-    while (true) {
-        std::this_thread::sleep_for(std::chrono::seconds(1));
-    }
+    video_pipeline::utils::waitForTerminationSignal();
 
 #ifdef ENABLE_BENCH_STATS
     running = false;
     monitor.join();
 #endif
+    for (auto &pipe : pipes) {
+        pipe->Stop();
+    }
     return 0;
 }

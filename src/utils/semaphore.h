@@ -23,7 +23,7 @@
 #include <condition_variable>
 #include <mutex>
 
-namespace toolkit {
+namespace video_pipeline::utils {
 
 class semaphore {
 public:
@@ -79,5 +79,5 @@ private:
 #endif
 };
 
-} /* namespace toolkit */
+} /* namespace video_pipeline::utils */
 #endif /* SEMAPHORE_H_ */

@@ -14,7 +14,7 @@
 #include <functional>
 #include <type_traits>
 
-namespace toolkit {
+namespace video_pipeline::utils {
 
 class onceToken {
 public:
@@ -47,5 +47,5 @@ private:
     task _onDestructed;
 };
 
-} /* namespace toolkit */
+} /* namespace video_pipeline::utils */
 #endif /* UTIL_ONCETOKEN_H_ */

@@ -29,7 +29,7 @@
 
 using namespace std;
 
-namespace toolkit {
+namespace video_pipeline::utils {
 #ifdef _WIN32
 #    define CLEAR_COLOR 7
 static const WORD LOG_CONST_TABLE[][3] = {{0x97, 0x09,
@@ -688,4 +688,4 @@ void LoggerWrapper::printLog(Logger     &logger,
     va_end(ap);
 }
 
-} /* namespace toolkit */
+} /* namespace video_pipeline::utils */

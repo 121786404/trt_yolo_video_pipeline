@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # 在 NV 环境(CUDA + TensorRT + Triton + 原生 NVDEC/NVENC，如容器 jinbao_triton)编译本工程。
-# 构建配置：Release + ENABLE_CUDA/TENSORRT/TEST/TRITON=ON。
+# 构建配置：Release + ENABLE_TEST/TRITON=ON；CUDA 与 TensorRT 为必需依赖。
 # 脚本以自身所在目录为工程根，在哪个环境运行就在哪编译(容器内/宿主机均可)。
 # 注：ENABLE_TRITON 下默认 TRITON_SERVER=ON / TRITON_CLIENT=OFF(两者都定义 triton_cpp_lib，
 # 不能同开)。如需 client 路径，在 cmake 时另传 -DENABLE_TRITON_SERVER=OFF -DENABLE_TRITON_CLIENT=ON。
@@ -46,8 +46,6 @@ CXX_FLAGS=""
 
 cmake -S . -B "$BUILD_DIR" \
     -DCMAKE_BUILD_TYPE=Release \
-    -DENABLE_CUDA=ON \
-    -DENABLE_TENSORRT=ON \
     -DENABLE_TEST=ON \
     -DENABLE_TRITON=ON \
     -DCMAKE_CXX_FLAGS="$CXX_FLAGS"

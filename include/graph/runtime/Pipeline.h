@@ -1,0 +1,79 @@
+//
+// Created by lijin on 2023/12/6.
+//
+
+#ifndef TRT_YOLOV8_SERVER_PIPELINE_H
+#define TRT_YOLOV8_SERVER_PIPELINE_H
+
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <utility>
+
+#define ASSERT_INIT(__SUCCESS__)                                                                   \
+    if (!__SUCCESS__) {                                                                            \
+        return __SUCCESS__;                                                                        \
+    }
+
+namespace video_pipeline::graph {
+
+class Node;
+
+/**
+ * @brief 流水线基类
+ * @details 用于管理node节点，以及节点之间的连接关系
+ * 一个pipeline就是一个完成的视频图像处理任务流程，一个任务由多个节点组成
+ * 子类需要在init函数中初始化节点和连接关系
+ */
+class Pipeline {
+public:
+    typedef std::shared_ptr<Pipeline> ptr;
+
+public:
+    Pipeline() = default;
+
+    explicit Pipeline(std::string task_name) : m_task_name(std::move(task_name)) {}
+
+
+    virtual ~Pipeline();
+
+    std::string get_name() const {
+        return m_task_name;
+    }
+
+public:
+    /**
+     * @brief 启动所有的节点线程
+     */
+    void Start();
+
+    /**
+     * @brief 停止所有的节点线程
+     */
+    virtual void Stop();
+
+    /**
+     * @brief 初始化内部节点和连接关系
+     * @return 是否初始化成功
+     */
+    virtual bool Init() = 0;
+
+    /**
+     * @brief 阻塞直到所有节点线程退出（输入文件结束后自动返回）
+     */
+    void Wait();
+
+
+protected:
+    std::mutex                                            m_lifecycle_mutex;
+    std::mutex                                            m_mutex;
+    std::atomic<bool>                                     m_initialized{false};
+    std::string                                           m_task_name;
+    std::unordered_map<std::string, std::shared_ptr<Node>> m_nodes;
+};
+
+}  // namespace video_pipeline::graph
+
+#endif  // TRT_YOLOV8_SERVER_PIPELINE_H

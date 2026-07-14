@@ -23,7 +23,7 @@
 #include "uv_errno.h"
 
 using namespace std;
-using namespace toolkit;
+using namespace video_pipeline::utils;
 
 #if !defined(_WIN32)
 #define    _unlink    unlink
@@ -98,7 +98,7 @@ int closedir(DIR *d) {
 }
 #endif // defined(_WIN32)
 
-namespace toolkit {
+namespace video_pipeline::utils {
 
 FILE *File::create_file(const std::string &file, const std::string &mode) {
     std::string path = file;
@@ -363,4 +363,4 @@ void File::deleteEmptyDir(const std::string &dir, bool backtrace) {
     }
 }
 
-} /* namespace toolkit */
+} /* namespace video_pipeline::utils */

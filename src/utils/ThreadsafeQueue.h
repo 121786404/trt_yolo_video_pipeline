@@ -5,7 +5,7 @@
 #include <queue>
 #include <thread>
 
-namespace utils {
+namespace video_pipeline::utils {
 
 template <typename T>
 class ThreadsafeQueue {
@@ -149,4 +149,4 @@ public:
     }
 };
 
-}  // namespace utils
+}  // namespace video_pipeline::utils

@@ -17,14 +17,13 @@
 | 依赖       | 版本    |
 |----------|-------|
 | ffmpeg   | 5.2   |
-| opencv   | 4.8.0 |
 | tensorrt | 8.6   |
 | c++      | 17    |
 | gcc      | 7.5以上 |
 
-如果在Linux开发，ffmpeg和opencv环境的搭建请参考addons/BuildBaseEnv.sh脚本，帮你一键构建ffmpeg和opencv环境
+在Linux上开发时，请预先安装FFmpeg开发包；CMake通过pkg-config查找FFmpeg组件。
 
-ffmpeg的硬件编解码环境需要额外重新编译开启支持，使用默认脚本是不支持nvidia硬件编解码的，请参照脚本中的注释部分进行修改
+FFmpeg硬件编解码需要在编译FFmpeg时启用目标平台对应的编解码支持。
 
 nvidia显卡硬件编解码能力参[考表](https://developer.nvidia.com/video-encode-decode-gpu-support-matrix)
 

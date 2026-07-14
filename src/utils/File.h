@@ -60,7 +60,7 @@ struct dirent *readdir(DIR *);
 #define ftell64 ftell
 #endif
 
-namespace toolkit {
+namespace video_pipeline::utils {
 
 class File {
 public:
@@ -150,5 +150,5 @@ private:
     ~File();
 };
 
-} /* namespace toolkit */
+} /* namespace video_pipeline::utils */
 #endif /* SRC_UTIL_FILE_H_ */

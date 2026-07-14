@@ -53,6 +53,7 @@ resource/models/pred_out/
 build_triton_server/
 build_triton_client/
 ix-hostengine.log
+resource/triton_model_repository/**/model.plan
 
 # 依赖解压源码(addons 下由 BuildBaseEnv.sh 从 tar 解出，仅用于本地安装，不入仓)
 addons/oatpp/
@@ -60,3 +61,13 @@ addons/oatpp-swagger/
 
 # 转换/生成的模型引擎(体积大，非源码)
 *.engine
+
+# resource/models 只入仓模型转换脚本和 ONNX，其它下载包/Paddle 原始模型/engine 均忽略
+resource/models/**/*
+!resource/models/**/
+!resource/models/**/*.sh
+!resource/models/**/*.py
+!resource/models/**/*.onnx
+
+# 测试输出目录
+output/
