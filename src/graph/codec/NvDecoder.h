@@ -9,6 +9,7 @@
 #if defined(ENABLE_NVDEC) && !defined(__ILUVATAR__)
 
 #include "Decoder.h"
+#include "graph/cuda/core/CudaPrimaryContext.h"
 
 #include <cuda.h>
 #include "cuviddec.h"
@@ -60,7 +61,7 @@ private:
 
 private:
     int            m_device_id = 0;
-    CUcontext      m_ctx       = nullptr;
+    std::unique_ptr<video_pipeline::graph::CudaPrimaryContext> m_cuda_context;
     cudaStream_t   m_stream    = nullptr;  // per-decoder 流：NV12 的 cuMemcpy2DAsync 走它(只同步本流，不阻塞别的解码器)
     CUvideoctxlock m_ctxlock   = nullptr;
     CUvideoparser  m_parser    = nullptr;

@@ -1,5 +1,6 @@
 #include "graph/node/ImageDecodeNode.h"
 
+#include "graph/cuda/core/CudaPrimaryContext.h"
 #include "graph/cuda/tools/cuda_tools.h"
 #include "graph/cuda/kernels/convert/Convert.cuh"
 #include "utils/logger.h"
@@ -257,10 +258,15 @@ ImageDecodeNode::ImageDecodeNode(std::string name, std::string image_path, bool 
 
 ImageDecodeNode::ImageDecodeNode(std::string name, ImageDecodeConfig config)
     : video_pipeline::graph::Node(std::move(name), video_pipeline::graph::NODE_TYPE::SRC_NODE),
+      m_cuda_context(std::make_unique<CudaPrimaryContext>(0)),
       m_config(std::move(config)) {}
 
 ImageDecodeNode::~ImageDecodeNode() {
     Stop();
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return;
+    }
     if (m_stream) {
         cudaStreamSynchronize(m_stream);
         cudaStreamDestroy(m_stream);
@@ -271,6 +277,10 @@ bool ImageDecodeNode::Init() {
     if (!video_pipeline::graph::Node::Init()) {
         return false;
     }
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return false;
+    }
     if (!m_stream) {
         checkCudaRuntime(cudaStreamCreate(&m_stream));
     }
@@ -278,6 +288,11 @@ bool ImageDecodeNode::Init() {
 }
 
 void ImageDecodeNode::worker() {
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        m_run = false;
+        return;
+    }
     auto data = std::make_shared<video_pipeline::graph::BaseData>(video_pipeline::graph::DataType::FRAME);
     if (decode_once(data)) {
         send_output_data(data);
@@ -331,13 +346,15 @@ bool ImageDecodeNode::decode_once(video_pipeline::graph::BaseData::ptr &data) {
     data->GPU_IMAGE.reset();
 
     if (m_config.output_format == ImageDecodeOutputFormat::NV12) {
+        // Output storage outlives this node's private stream. Allocate it with
+        // the synchronous allocator so destruction never uses a stale stream.
         data->GPU_IMAGE = video_pipeline::graph::GpuImage::createNv12(
-            yuv->width(), yuv->height(), yuv->width(), m_stream);
+            yuv->width(), yuv->height(), yuv->width());
         video_pipeline::cuda::packYUV420PlanarToNV12Invoker(*yuv, *data->GPU_IMAGE, m_stream);
         checkCudaRuntime(cudaGetLastError());
     } else if (m_config.output_format == ImageDecodeOutputFormat::BGR) {
         data->GPU_IMAGE = video_pipeline::graph::GpuImage::createPacked(
-            yuv->width(), yuv->height(), video_pipeline::graph::GpuPixelFormat::BGR8, 0, m_stream);
+            yuv->width(), yuv->height(), video_pipeline::graph::GpuPixelFormat::BGR8);
         video_pipeline::cuda::convertYUV420PlanarToBGRInvoker(*yuv, *data->GPU_IMAGE, m_stream);
         checkCudaRuntime(cudaGetLastError());
     }

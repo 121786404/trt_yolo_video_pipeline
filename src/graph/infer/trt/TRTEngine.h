@@ -6,6 +6,7 @@
 #define VIDEOPIPELINE_TRTm_engineH
 
 #include "EngineContext.h"
+#include "graph/cuda/core/CudaPrimaryContext.h"
 #include "graph/data/GpuTensor.h"
 #include "graph/infer/core/InferenceTypes.h"
 #include <cstring>
@@ -26,7 +27,7 @@ public:
 
     static std::shared_ptr<TRTEngine> CreateShared(const std::string &file, int device_id = 0);
 
-    virtual ~TRTEngine() = default;
+    virtual ~TRTEngine();
 
 public:
     bool construct(const void *data, size_t size);
@@ -87,7 +88,14 @@ public:
     void set_device_id(int device_id);
 
 private:
+    bool ensure_cuda_context();
+    video_pipeline::graph::CudaContextGuard push_cuda_context() const;
+
+private:
     int                                  m_device_id = 0;
+    // Declared before TensorRT objects so the retained primary context is
+    // released after the runtime, engine and execution context.
+    std::unique_ptr<video_pipeline::graph::CudaPrimaryContext> m_cuda_context;
     std::shared_ptr<EngineContext>       m_context;
     std::unordered_map<std::string, int> binding_name_to_index_;
     std::vector<std::string>             m_binding_names;  // index -> tensor name

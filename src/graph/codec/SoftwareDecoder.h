@@ -4,11 +4,15 @@
 
 #include <memory>
 
+namespace video_pipeline::graph {
+class CudaPrimaryContext;
+}
+
 namespace video_pipeline::codec {
 
 class SoftwareDecoder final : public Decoder {
 public:
-    SoftwareDecoder() = default;
+    SoftwareDecoder();
     ~SoftwareDecoder() override;
 
     bool open(const Config &config) override;
@@ -28,6 +32,8 @@ private:
     bool convert_frame_to_bgr(AvFramePtr frame, Frame &out);
 
 private:
+    // Declared first so it is released after all CUDA-backed decode output work.
+    std::unique_ptr<video_pipeline::graph::CudaPrimaryContext> m_cuda_context;
     AvCodecContextPtr m_codec_ctx;
     SwsContextPtr     m_sws_ctx;
     SwsContextPtr     m_bgr_sws_ctx;

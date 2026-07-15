@@ -41,13 +41,17 @@ IxDecoder::~IxDecoder() {
 }
 
 bool IxDecoder::init_cuda() {
-    CU_CHECK(cuInit(0), "cuInit failed");
-    CUdevice dev;
-    CU_CHECK(cuDeviceGet(&dev, m_device_id), "cuDeviceGet failed");
     // 复用该 device 的 primary context（与 CUDA runtime / IxRT 推理共享），解码出的 GPU NV12
     // 指针在推理线程里可直接用，无需跨 context 拷贝。
-    CU_CHECK(cuDevicePrimaryCtxRetain(&m_ctx, dev), "cuDevicePrimaryCtxRetain failed");
-    cudaSetDevice(m_device_id);
+    m_cuda_context = std::make_unique<video_pipeline::graph::CudaPrimaryContext>(m_device_id);
+    if (!m_cuda_context->valid()) {
+        m_cuda_context.reset();
+        return false;
+    }
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return false;
+    }
     cudaError_t cer = cudaStreamCreate(&m_stream);
     if (cer != cudaSuccess) {
         ErrorL << "cudaStreamCreate failed: " << cudaGetErrorString(cer);
@@ -73,7 +77,10 @@ bool IxDecoder::open(const Config &config) {
         return false;
     }
 
-    cuCtxPushCurrent(m_ctx);
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return false;
+    }
     CUVIDDECODECREATEINFO cfg;
     std::memset(&cfg, 0, sizeof(cfg));
     cfg.bitFormat       = m_bitformat;
@@ -85,16 +92,13 @@ bool IxDecoder::open(const Config &config) {
     cfg.scaleDownHeight = config.target_height;  // 0=不缩放
     cfg.disable_reorder = config.low_latency ? 1 : 0;
 
-    CUresult r = cuvidCreateDecoder(m_ctx, &m_decoder, &cfg);
+    CUresult r = cuvidCreateDecoder(m_cuda_context->handle(), &m_decoder, &cfg);
     if (r == CUDA_SUCCESS && m_decoder) {
         CUVIDCALLBACK cb;
         std::memset(&cb, 0, sizeof(cb));
         cb.pOnStreamChanged = OnStreamChangedCallback;
         cuvidRegisterCallback(&m_decoder, this, &cb);  // userData=this，回调里记录 display_area 显示高
     }
-    CUcontext dummy;
-    cuCtxPopCurrent(&dummy);
-
     if (r != CUDA_SUCCESS || !m_decoder) {
         const char *es = nullptr;
         cuGetErrorString(r, &es);
@@ -124,26 +128,30 @@ void IxDecoder::close() {
     m_stop.store(true);
     m_frame_ready_cv.notify_all();
     m_frame_space_cv.notify_all();
-    if (m_decoder) {
-        cuvidDestroyDecoder(m_decoder);
-        m_decoder = nullptr;
-    }
-    if (m_map_thread.joinable()) {
-        m_map_thread.join();
-    }
-    std::queue<Frame> empty;
-    std::swap(m_frames, empty);
-    m_nv12_pool.clear();
-    if (m_stream) {
-        cudaStreamDestroy(m_stream);
-        m_stream = nullptr;
-    }
-    if (m_ctx) {
-        CUdevice dev;
-        if (cuDeviceGet(&dev, m_device_id) == CUDA_SUCCESS) {
-            cuDevicePrimaryCtxRelease(dev);
+    if (m_cuda_context) {
+        {
+            auto context_guard = m_cuda_context->push();
+            if (!context_guard) {
+                return;
+            }
+            if (m_decoder) {
+                cuvidDestroyDecoder(m_decoder);
+                m_decoder = nullptr;
+            }
+            if (m_map_thread.joinable()) {
+                m_map_thread.join();
+            }
+            std::queue<Frame> empty;
+            std::swap(m_frames, empty);
+            m_nv12_pool.clear();
+            if (m_stream) {
+                cudaStreamDestroy(m_stream);
+                m_stream = nullptr;
+            }
         }
-        m_ctx = nullptr;
+        m_cuda_context.reset();
+    } else if (m_map_thread.joinable()) {
+        m_map_thread.join();
     }
     m_opened = false;
 }
@@ -151,7 +159,10 @@ void IxDecoder::close() {
 void IxDecoder::map_loop() {
     // 后台线程：持续 cuvidMapVideoFrame 拉帧。corex 输出紧凑 NV12(pitch==width)，单次连续 DtoD。
     // cuvidMapVideoFrame 在无帧时阻塞/返回 pitch==0，故必须独立于喂码流线程(对应参考 GetFrame2Queue)。
-    cuCtxPushCurrent(m_ctx);
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return;
+    }
     while (!m_stop.load()) {
         unsigned long long devptr = 0;
         unsigned int       pitch  = 0;
@@ -248,17 +259,16 @@ void IxDecoder::map_loop() {
         }
         m_frame_ready_cv.notify_all();
     }
-    CUcontext dummy;
-    cuCtxPopCurrent(&dummy);
 }
 
 bool IxDecoder::submit(const uint8_t *data, size_t size, int64_t pts) {
     if (!m_decoder) {
         return false;
     }
-    // 让本线程当前 context = 解码器 context(幂等，每包设一次即可，开销可忽略)。
-    // 注意用 cuCtxSetCurrent 而非 push/pop——后者与 map 线程阻塞中的 cuvidMapVideoFrame 抢驱动锁会死锁。
-    cuCtxSetCurrent(m_ctx);
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return false;
+    }
 
     CUVIDPICPARAMS pic;
     std::memset(&pic, 0, sizeof(pic));
@@ -283,7 +293,7 @@ bool IxDecoder::submit(const uint8_t *data, size_t size, int64_t pts) {
         }
     }
 
-    // 取帧由后台 map_loop 线程负责，这里只喂码流。context 已在本线程设好，无需 pop。
+    // 取帧由后台 map_loop 线程负责；guard 在返回时恢复调用线程原 context。
     if (r != CUDA_SUCCESS) {
         {
             std::lock_guard<std::mutex> lk(m_mtx);
@@ -305,8 +315,10 @@ bool IxDecoder::send_eos() {
     if (!m_decoder) {
         return false;
     }
-    // 本线程当前 context = 解码器 context(用 cuCtxSetCurrent，不用 push/pop，避免和 map 线程死锁)。
-    cuCtxSetCurrent(m_ctx);
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return false;
+    }
 
     // 送 EOS 空包冲刷延迟帧
     CUVIDPICPARAMS pic;

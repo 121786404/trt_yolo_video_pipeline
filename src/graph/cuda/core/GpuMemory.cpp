@@ -6,7 +6,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <map>
 #include <set>
+#include <stdexcept>
 
 namespace video_pipeline::graph {
 namespace {
@@ -18,6 +20,18 @@ int resolveDevice(int deviceId) {
     }
     checkCudaRuntime(cudaGetDevice(&deviceId));
     return deviceId;
+}
+
+std::shared_ptr<CudaPrimaryContext> sharedPrimaryContext(int deviceId) {
+    static std::mutex mutex;
+    static std::map<int, std::weak_ptr<CudaPrimaryContext>> contexts;
+    std::lock_guard<std::mutex> lock(mutex);
+    auto context = contexts[deviceId].lock();
+    if (!context) {
+        context = std::make_shared<CudaPrimaryContext>(deviceId);
+        contexts[deviceId] = context;
+    }
+    return context;
 }
 
 void configureAsyncPool(int deviceId) {
@@ -56,7 +70,6 @@ void *GpuAllocator::allocate(GpuMemoryKind kind, size_t size, size_t alignment,
             checkCudaRuntime(cudaMallocHost(&ptr, size));
             break;
         case GpuMemoryKind::DEVICE: {
-            video_pipeline::cuda::AutoDevice device(resolveDevice(deviceId));
             if (stream) {
                 configureAsyncPool(resolveDevice(deviceId));
                 checkCudaRuntime(cudaMallocAsync(&ptr, size, stream));
@@ -74,6 +87,7 @@ void *GpuAllocator::allocate(GpuMemoryKind kind, size_t size, size_t alignment,
 
 void GpuAllocator::free(GpuMemoryKind kind, void *ptr, size_t, size_t,
                         int deviceId, cudaStream_t stream, bool asyncAllocation) noexcept {
+    (void)deviceId;
     if (!ptr) {
         return;
     }
@@ -85,31 +99,29 @@ void GpuAllocator::free(GpuMemoryKind kind, void *ptr, size_t, size_t,
             cudaFreeHost(ptr);
             break;
         case GpuMemoryKind::DEVICE: {
-            int previousDevice = 0;
-            cudaGetDevice(&previousDevice);
-            if (previousDevice != deviceId) {
-                cudaSetDevice(deviceId);
-            }
             if (asyncAllocation && stream) {
                 cudaFreeAsync(ptr, stream);
             } else {
                 cudaFree(ptr);
-            }
-            if (previousDevice != deviceId) {
-                cudaSetDevice(previousDevice);
             }
             break;
         }
     }
 }
 
-GpuBuffer::GpuBuffer(int deviceId) : deviceId_(resolveDevice(deviceId)) {}
+GpuBuffer::GpuBuffer(int deviceId) : deviceId_(resolveDevice(deviceId)) {
+    context_ = sharedPrimaryContext(deviceId_);
+}
 
 GpuBuffer::~GpuBuffer() {
     release();
 }
 
 void *GpuBuffer::deviceData(size_t size, bool zeroInitialize) {
+    auto contextGuard = activateContext();
+    if (!contextGuard) {
+        throw std::runtime_error("failed to activate GPU buffer context");
+    }
     if (deviceSize_ < size) {
         releaseDevice();
         device_ = GpuAllocator::allocate(GpuMemoryKind::DEVICE, size, 256,
@@ -129,6 +141,10 @@ void *GpuBuffer::deviceData(size_t size, bool zeroInitialize) {
 }
 
 void *GpuBuffer::hostData(size_t size) {
+    auto contextGuard = activateContext();
+    if (!contextGuard) {
+        throw std::runtime_error("failed to activate GPU buffer context");
+    }
     if (hostSize_ < size) {
         releaseHost();
         host_ = GpuAllocator::allocate(GpuMemoryKind::PINNED, size, 64,
@@ -141,7 +157,11 @@ void *GpuBuffer::hostData(size_t size) {
 }
 
 void GpuBuffer::releaseDevice() {
+    auto contextGuard = activateContext();
     if (device_ && ownsDevice_) {
+        if (!contextGuard) {
+            return;
+        }
         GpuAllocator::free(GpuMemoryKind::DEVICE, device_, deviceSize_, 256, deviceId_, stream_,
                            asyncDevice_);
     }
@@ -152,12 +172,20 @@ void GpuBuffer::releaseDevice() {
 }
 
 void GpuBuffer::releaseHost() {
+    auto contextGuard = activateContext();
     if (host_ && ownsHost_) {
+        if (!contextGuard) {
+            return;
+        }
         GpuAllocator::free(GpuMemoryKind::PINNED, host_, hostSize_, 64, deviceId_, nullptr, false);
     }
     host_ = nullptr;
     hostSize_ = 0;
     ownsHost_ = true;
+}
+
+CudaContextGuard GpuBuffer::activateContext() const {
+    return context_ ? context_->push() : CudaContextGuard(nullptr);
 }
 
 void GpuBuffer::release() {

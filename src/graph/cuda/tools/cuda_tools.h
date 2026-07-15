@@ -13,7 +13,13 @@
 #include <cuda_runtime.h>
 
 #include <cstdio>
+#include <memory>
 #include <string>
+
+namespace video_pipeline::graph {
+class CudaContextGuard;
+class CudaPrimaryContext;
+}
 
 #define GPU_BLOCK_THREADS 512
 
@@ -63,7 +69,8 @@ public:
     virtual ~AutoDevice();
 
 private:
-    int old_ = -1;
+    std::unique_ptr<video_pipeline::graph::CudaPrimaryContext> context_;
+    std::unique_ptr<video_pipeline::graph::CudaContextGuard> guard_;
 };
 }  // namespace video_pipeline::cuda
 

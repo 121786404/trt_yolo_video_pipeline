@@ -16,7 +16,7 @@ namespace video_pipeline::codec {
 
 class NvJpegEncoder {
 public:
-    NvJpegEncoder();
+    explicit NvJpegEncoder(int device_id = 0);
     ~NvJpegEncoder();
 
     // 编码 GPU NV12 图像为 jpg 字节流。Y/UV plane 可以分离存放并分别带 pitch。
@@ -28,7 +28,7 @@ public:
     }
 
 private:
-    video_pipeline::graph::CudaPrimaryContext m_cuda_context{};
+    video_pipeline::graph::CudaPrimaryContext m_cuda_context;
     nvjpegHandle_t        m_handle = nullptr;
     nvjpegEncoderState_t  m_state  = nullptr;
     nvjpegEncoderParams_t m_params = nullptr;

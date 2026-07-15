@@ -4,6 +4,8 @@
 
 #include "CudaTimer.h"
 
+#include "graph/cuda/core/CudaPrimaryContext.h"
+
 #include <cuda_runtime.h>
 
 #include <cstdio>
@@ -23,22 +25,39 @@ namespace video_pipeline::cuda {
         }                                                                                          \
     } while (0)
 
-CudaTimer::CudaTimer() {
+CudaTimer::CudaTimer(int device_id)
+    : context_(std::make_unique<video_pipeline::graph::CudaPrimaryContext>(device_id)) {
+    auto contextGuard = context_->push();
+    if (!contextGuard) {
+        std::abort();
+    }
     checkRuntime(cudaEventCreate((cudaEvent_t *)&start_));
     checkRuntime(cudaEventCreate((cudaEvent_t *)&stop_));
 }
 
 CudaTimer::~CudaTimer() {
+    auto contextGuard = context_->push();
+    if (!contextGuard) {
+        return;
+    }
     checkRuntime(cudaEventDestroy((cudaEvent_t)start_));
     checkRuntime(cudaEventDestroy((cudaEvent_t)stop_));
 }
 
 void CudaTimer::start(void *stream) {
+    auto contextGuard = context_->push();
+    if (!contextGuard) {
+        std::abort();
+    }
     stream_ = stream;
     checkRuntime(cudaEventRecord((cudaEvent_t)start_, (cudaStream_t)stream_));
 }
 
 float CudaTimer::stop(const char *prefix, bool print) {
+    auto contextGuard = context_->push();
+    if (!contextGuard) {
+        std::abort();
+    }
     checkRuntime(cudaEventRecord((cudaEvent_t)stop_, (cudaStream_t)stream_));
     checkRuntime(cudaEventSynchronize((cudaEvent_t)stop_));
 

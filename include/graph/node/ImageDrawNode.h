@@ -25,7 +25,7 @@ struct ImageDrawConfig {
 
 class ImageDrawNode : public video_pipeline::graph::Node {
 public:
-    explicit ImageDrawNode(std::string name);
+    explicit ImageDrawNode(std::string name, int device_id = 0);
     ~ImageDrawNode() override;
     void set_config(ImageDrawConfig config) { m_config = std::move(config); }
 

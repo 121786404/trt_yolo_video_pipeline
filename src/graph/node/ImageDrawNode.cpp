@@ -12,7 +12,9 @@
 namespace video_pipeline::graph {
 
 struct ImageDrawNode::Context {
-    video_pipeline::graph::CudaPrimaryContext cuda_context{};
+    explicit Context(int device_id) : cuda_context(device_id) {}
+
+    video_pipeline::graph::CudaPrimaryContext cuda_context;
     cuOSDContext_t cuosd = nullptr;
     cudaStream_t stream = nullptr;
     std::string font = "resource/fonts/simhei.ttf";
@@ -26,9 +28,9 @@ int clamp_int(int value, int low, int high) {
 
 }  // namespace
 
-ImageDrawNode::ImageDrawNode(std::string name)
+ImageDrawNode::ImageDrawNode(std::string name, int device_id)
     : Node(std::move(name), video_pipeline::graph::NODE_TYPE::MID_NODE),
-      m_context(std::make_unique<Context>()) {}
+      m_context(std::make_unique<Context>(device_id)) {}
 
 std::tuple<uint8_t, uint8_t, uint8_t> hsv2bgr(float h, float s, float v) {
     const int   h_i = static_cast<int>(h * 6);
@@ -86,7 +88,10 @@ std::tuple<uint8_t, uint8_t, uint8_t> random_color(int id) {
 
 ImageDrawNode::~ImageDrawNode() {
     // Like GstCudaContext users, destroy CUDA resources while their owning context is alive/current.
-    m_context->cuda_context.set_current();
+    auto context_guard = m_context->cuda_context.push();
+    if (!context_guard) {
+        return;
+    }
     if (m_context->cuosd) {
         cuosd_context_destroy(m_context->cuosd);
         m_context->cuosd = nullptr;
@@ -119,14 +124,16 @@ video_pipeline::graph::BaseData::ptr ImageDrawNode::handle_data(video_pipeline::
         return data;
     }
 
+    auto context_guard = m_context->cuda_context.push();
+    if (!context_guard) {
+        ErrorL << "ImageDrawNode failed to activate CUDA context";
+        return data;
+    }
+
     DetectBoxArray box_array;
     video_pipeline::graph::tryGetDetectionResult(data->DETECTBOX_FUTURE, box_array, "ImageDrawNode");
 
     if (!m_context->cuosd) {
-        if (!m_context->cuda_context.set_current()) {
-            ErrorL << "ImageDrawNode failed to activate CUDA context";
-            return data;
-        }
         m_context->cuosd = cuosd_context_create();
         cuosd_set_text_backend(m_context->cuosd, cuOSDTextBackend::StbTrueType);
     }

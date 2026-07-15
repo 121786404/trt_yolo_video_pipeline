@@ -4,6 +4,7 @@
 
 #include "graph/infer/triton/client/YoloDetectionInfer.h"
 #include "graph/runtime/ProcessNode.h"
+#include "graph/cuda/core/CudaPrimaryContext.h"
 #include "graph/cuda/core/GpuTensorPool.h"
 #include "graph/cuda/core/GpuWorkspace.h"
 #include "graph/cuda/tools/cuda_tools.h"
@@ -100,10 +101,23 @@ YoloDetectionInfer::YoloDetectionInfer(std::string infer_name,
 
 YoloDetectionInfer::~YoloDetectionInfer() {
     stop();
+    auto context_guard = push_cuda_context();
+    m_classes_output.reset();
+    m_scores_output.reset();
+    m_boxes_output.reset();
+    m_num_output.reset();
+    m_workspace.reset();
+    m_tensor_allocator.reset();
+    m_triton_client.reset();
 }
 
 bool YoloDetectionInfer::init() {
-    m_triton_client = std::make_shared<video_pipeline::infer::triton::TritonGrpcClient>();
+    auto context_guard = push_cuda_context();
+    if (!context_guard) {
+        return false;
+    }
+    m_triton_client =
+        std::make_shared<video_pipeline::infer::triton::TritonGrpcClient>(m_device_id);
     if (!m_triton_client->init_client(m_triton_url, false)) {
         return false;
     }
@@ -347,7 +361,6 @@ int YoloDetectionInfer::volume_from(const video_pipeline::graph::GpuTensor::ptr 
 void YoloDetectionInfer::image_to_tensor(video_pipeline::graph::BaseData::ptr           &data,
                                          std::shared_ptr<video_pipeline::graph::GpuTensor> &tensor,
                                          int                            ibatch) {
-    cudaSetDevice(m_device_id);
     if (!data->GPU_IMAGE || !data->GPU_IMAGE->isNv12()) {
         ErrorL << "Triton YOLO requires an NV12 GPU image";
         return;
@@ -396,7 +409,6 @@ void YoloDetectionInfer::image_to_tensor(video_pipeline::graph::BaseData::ptr   
 
 void YoloDetectionInfer::image_to_tensor_batch(video_pipeline::graph::BatchData::ptr          &batch_data,
                                                std::shared_ptr<video_pipeline::graph::GpuTensor> &tensor) {
-    cudaSetDevice(m_device_id);
     int N = (int)batch_data->batch_data.size();
     if (N == 0) {
         return;

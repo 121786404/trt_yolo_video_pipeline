@@ -19,19 +19,23 @@ namespace video_pipeline::graph {
 
 FFmpegReadNode::FFmpegReadNode(const std::string &name,
                                std::string        open_source,
-                               bool               cycle)
-    : FFmpegReadNode(name, std::move(open_source), true, cycle) {}
+                               bool               cycle,
+                               int                device_id)
+    : FFmpegReadNode(name, std::move(open_source), true, cycle,
+                     FFmpegReadOutputFormat::NV12, device_id) {}
 
 FFmpegReadNode::FFmpegReadNode(const std::string &name,
                                std::string        open_source,
                                bool               use_hardware_decoder,
                                bool               cycle,
-                               FFmpegReadOutputFormat output_format)
+                               FFmpegReadOutputFormat output_format,
+                               int                device_id)
     : video_pipeline::graph::Node(name, video_pipeline::graph::NODE_TYPE::SRC_NODE),
       m_open_source(std::move(open_source)),
       m_cycle(cycle),
       m_use_hardware_decoder(use_hardware_decoder),
-      m_output_format(output_format) {}
+      m_output_format(output_format),
+      m_device_id(device_id) {}
 
 void FFmpegReadNode::worker() {
     int frame_index = 0;
@@ -182,16 +186,19 @@ void FFmpegReadNode::worker() {
 
 FFmpegReadNode::ptr FFmpegReadNode::CreateShared(const std::string &name,
                                                  std::string        open_source,
-                                                 bool               cycle) {
-    return std::make_shared<FFmpegReadNode>(name, std::move(open_source), cycle);
+                                                 bool               cycle,
+                                                 int                device_id) {
+    return std::make_shared<FFmpegReadNode>(name, std::move(open_source), cycle, device_id);
 }
 
 FFmpegReadNode::ptr FFmpegReadNode::CreateShared(const std::string &name,
                                                  std::string        open_source,
                                                  bool               use_hardware_decoder,
-                                                 bool               cycle) {
+                                                 bool               cycle,
+                                                 int                device_id) {
     return std::make_shared<FFmpegReadNode>(name, std::move(open_source),
-                                            use_hardware_decoder, cycle);
+                                            use_hardware_decoder, cycle,
+                                            FFmpegReadOutputFormat::NV12, device_id);
 }
 
 std::tuple<int, int, int, int64_t> FFmpegReadNode::get_video_info() const {
@@ -245,7 +252,7 @@ bool FFmpegReadNode::Init() {
 
     if (!m_decoder) {
         if (m_use_hardware_decoder) {
-            m_decoder = video_pipeline::codec::HardwareDecoder::createShared(0);
+            m_decoder = video_pipeline::codec::HardwareDecoder::createShared(m_device_id);
         } else {
             m_decoder = video_pipeline::codec::SoftwareDecoder::createShared();
         }

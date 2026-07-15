@@ -15,10 +15,20 @@
 #include <sstream>
 
 #ifdef TRITON_ENABLE_GPU
+#    include "graph/cuda/core/CudaPrimaryContext.h"
 #    include <cuda_runtime_api.h>
 #endif  // TRITON_ENABLE_GPU
 
 namespace video_pipeline::infer::triton {
+
+struct ResponseBufferContext {
+    explicit ResponseBufferContext(const char *tensor_name) : name(tensor_name) {}
+
+    std::string name;
+#ifdef TRITON_ENABLE_GPU
+    std::unique_ptr<video_pipeline::graph::CudaPrimaryContext> cuda_context;
+#endif
+};
 
 #define FAIL(MSG)                                                                                  \
     do {                                                                                           \
@@ -225,21 +235,25 @@ static TRITONSERVER_Error *ResponseAlloc(TRITONSERVER_ResponseAllocator *allocat
         //                 tensor_name);
     } else {
         void *allocated_ptr = nullptr;
+        auto  buffer_context = std::make_unique<ResponseBufferContext>(tensor_name);
 
         switch (*actual_memory_type) {
 #ifdef TRITON_ENABLE_GPU
             case TRITONSERVER_MEMORY_CPU_PINNED: {
-                auto err = cudaSetDevice(*actual_memory_type_id);
-                if ((err != cudaSuccess) && (err != cudaErrorNoDevice) &&
-                    (err != cudaErrorInsufficientDriver)) {
+                if (*actual_memory_type_id < 0) {
+                    *actual_memory_type_id = 0;
+                }
+                buffer_context->cuda_context =
+                    std::make_unique<video_pipeline::graph::CudaPrimaryContext>(
+                        *actual_memory_type_id);
+                auto context_guard = buffer_context->cuda_context->push();
+                if (!context_guard) {
                     return TRITONSERVER_ErrorNew(
                         TRITONSERVER_ERROR_INTERNAL,
-                        std::string("unable to recover current CUDA device: " +
-                                    std::string(cudaGetErrorString(err)))
-                            .c_str());
+                        "unable to activate CUDA context for pinned response buffer");
                 }
 
-                err = cudaHostAlloc(&allocated_ptr, byte_size, cudaHostAllocPortable);
+                auto err = cudaHostAlloc(&allocated_ptr, byte_size, cudaHostAllocPortable);
                 if (err != cudaSuccess) {
                     return TRITONSERVER_ErrorNew(
                         TRITONSERVER_ERROR_INTERNAL,
@@ -250,17 +264,20 @@ static TRITONSERVER_Error *ResponseAlloc(TRITONSERVER_ResponseAllocator *allocat
             }
 
             case TRITONSERVER_MEMORY_GPU: {
-                auto err = cudaSetDevice(*actual_memory_type_id);
-                if ((err != cudaSuccess) && (err != cudaErrorNoDevice) &&
-                    (err != cudaErrorInsufficientDriver)) {
+                if (*actual_memory_type_id < 0) {
+                    *actual_memory_type_id = 0;
+                }
+                buffer_context->cuda_context =
+                    std::make_unique<video_pipeline::graph::CudaPrimaryContext>(
+                        *actual_memory_type_id);
+                auto context_guard = buffer_context->cuda_context->push();
+                if (!context_guard) {
                     return TRITONSERVER_ErrorNew(
                         TRITONSERVER_ERROR_INTERNAL,
-                        std::string("unable to recover current CUDA device: " +
-                                    std::string(cudaGetErrorString(err)))
-                            .c_str());
+                        "unable to activate CUDA context for GPU response buffer");
                 }
 
-                err = cudaMalloc(&allocated_ptr, byte_size);
+                auto err = cudaMalloc(&allocated_ptr, byte_size);
                 if (err != cudaSuccess) {
                     return TRITONSERVER_ErrorNew(
                         TRITONSERVER_ERROR_INTERNAL,
@@ -285,7 +302,7 @@ static TRITONSERVER_Error *ResponseAlloc(TRITONSERVER_ResponseAllocator *allocat
         // releasing the buffer.
         if (allocated_ptr != nullptr) {
             *buffer       = allocated_ptr;
-            *buffer_userp = new std::string(tensor_name);
+            *buffer_userp = buffer_context.release();
             //            VP_DEBUG("allocated " + std::to_string(byte_size) + " bytes in " +
             //                     TRITONSERVER_MemoryTypeString(*actual_memory_type) + " for result
             //                     tensor " + tensor_name);
@@ -301,12 +318,7 @@ static TRITONSERVER_Error *ResponseRelease(TRITONSERVER_ResponseAllocator *alloc
                                            size_t                          byte_size,
                                            TRITONSERVER_MemoryType         memory_type,
                                            int64_t                         memory_type_id) {
-    std::string *name = nullptr;
-    if (buffer_userp != nullptr) {
-        name = reinterpret_cast<std::string *>(buffer_userp);
-    } else {
-        name = new std::string("<unknown>");
-    }
+    auto *buffer_context = reinterpret_cast<ResponseBufferContext *>(buffer_userp);
 
     //    VP_DEBUG("Releasing response buffer of size " + std::to_string(byte_size) + +" in " +
     //             TRITONSERVER_MemoryTypeString(memory_type) + +" for result " + *name);
@@ -315,10 +327,12 @@ static TRITONSERVER_Error *ResponseRelease(TRITONSERVER_ResponseAllocator *alloc
         case TRITONSERVER_MEMORY_CPU: free(buffer); break;
 #ifdef TRITON_ENABLE_GPU
         case TRITONSERVER_MEMORY_CPU_PINNED: {
-            auto err = cudaSetDevice(memory_type_id);
-            if (err == cudaSuccess) {
-                err = cudaFreeHost(buffer);
+            if (!buffer_context || !buffer_context->cuda_context) {
+                std::cerr << "error: missing CUDA context for pinned response buffer" << std::endl;
+                break;
             }
+            auto context_guard = buffer_context->cuda_context->push();
+            auto err = context_guard ? cudaFreeHost(buffer) : cudaErrorInvalidDevice;
             if (err != cudaSuccess) {
                 std::cerr << "error: failed to cudaFree " << buffer << ": "
                           << cudaGetErrorString(err) << std::endl;
@@ -326,10 +340,12 @@ static TRITONSERVER_Error *ResponseRelease(TRITONSERVER_ResponseAllocator *alloc
             break;
         }
         case TRITONSERVER_MEMORY_GPU: {
-            auto err = cudaSetDevice(memory_type_id);
-            if (err == cudaSuccess) {
-                err = cudaFree(buffer);
+            if (!buffer_context || !buffer_context->cuda_context) {
+                std::cerr << "error: missing CUDA context for GPU response buffer" << std::endl;
+                break;
             }
+            auto context_guard = buffer_context->cuda_context->push();
+            auto err = context_guard ? cudaFree(buffer) : cudaErrorInvalidDevice;
             if (err != cudaSuccess) {
                 std::cerr << "error: failed to cudaFree " << buffer << ": "
                           << cudaGetErrorString(err) << std::endl;
@@ -341,7 +357,7 @@ static TRITONSERVER_Error *ResponseRelease(TRITONSERVER_ResponseAllocator *alloc
             std::cerr << "error: unexpected buffer allocated in CUDA managed memory" << std::endl;
             break;
     }
-    delete name;
+    delete buffer_context;
     return nullptr;  // Success
 }
 
@@ -572,6 +588,28 @@ void TritonServer::infer(const std::string                   &model_name,
     }
     ModelInfo &model_info = m_models_info[model_key];
 
+#ifdef TRITON_ENABLE_GPU
+    int request_device = -1;
+    for (const auto &[name, tensor] : input_tensor->tensors) {
+        if (!tensor) {
+            FAIL("input tensor " + name + " is null for model " + model_key);
+        }
+        if (request_device < 0) {
+            request_device = tensor->deviceId();
+        } else if (request_device != tensor->deviceId()) {
+            FAIL("input tensors use different CUDA devices for model " + model_key);
+        }
+    }
+    if (request_device < 0) {
+        request_device = 0;
+    }
+    video_pipeline::graph::CudaPrimaryContext request_context(request_device);
+    auto context_guard = request_context.push();
+    if (!context_guard) {
+        FAIL("unable to activate CUDA context for model " + model_key);
+    }
+#endif
+
     // 1、 创建请求
     TRITONSERVER_ResponseAllocator *allocator = nullptr;
     FAIL_IF_ERR(TRITONSERVER_ResponseAllocatorNew(&allocator, ResponseAlloc, ResponseRelease,
@@ -600,13 +638,13 @@ void TritonServer::infer(const std::string                   &model_name,
             const void *input_base = tensor->hostData();
             FAIL_IF_ERR(TRITONSERVER_InferenceRequestAppendInputData(
                             request, input_name.c_str(), input_base, input_size,
-                            TRITONSERVER_MEMORY_CPU_PINNED, 1 /* memory_type_id */),
+                            TRITONSERVER_MEMORY_CPU_PINNED, tensor->deviceId()),
                         "assigning input: " + input_name + " data for request for " + model_key);
         } else if (tensor->location() == video_pipeline::graph::GpuDataLocation::DEVICE) {
             const void *input_base = tensor->deviceData();
             FAIL_IF_ERR(TRITONSERVER_InferenceRequestAppendInputData(
                             request, input_name.c_str(), input_base, input_size,
-                            TRITONSERVER_MEMORY_GPU, 1 /* memory_type_id */),
+                            TRITONSERVER_MEMORY_GPU, tensor->deviceId()),
                         "assigning input: " + input_name + " data for request for " + model_key);
         } else {
             FAIL("input tensor " + input_name + " head is invalid for model " + model_key);

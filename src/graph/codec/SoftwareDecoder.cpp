@@ -1,4 +1,5 @@
 #include "SoftwareDecoder.h"
+#include "graph/cuda/core/CudaPrimaryContext.h"
 #include "utils/logger.h"
 
 #include "graph/cuda/tools/cuda_tools.h"
@@ -10,6 +11,9 @@
 #include <cuda_runtime.h>
 
 namespace video_pipeline::codec {
+
+SoftwareDecoder::SoftwareDecoder()
+    : m_cuda_context(std::make_unique<video_pipeline::graph::CudaPrimaryContext>(0)) {}
 
 static bool frame_is_full_range(const AVFrame *frame, AVPixelFormat format) {
     return frame->color_range == AVCOL_RANGE_JPEG || format == AV_PIX_FMT_YUVJ420P;
@@ -67,6 +71,10 @@ SoftwareDecoder::~SoftwareDecoder() {
 }
 
 bool SoftwareDecoder::open(const Config &config) {
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return false;
+    }
     if (config.codec_id == AV_CODEC_ID_NONE || !config.codec_parameters) {
         ErrorL << "software decoder config is incomplete";
         return false;
@@ -165,6 +173,10 @@ bool SoftwareDecoder::decode(AvPacketPtr packet,
     if (!m_codec_ctx || !packet) {
         return false;
     }
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return false;
+    }
 
     while (true) {
         int ret = avcodec_send_packet(m_codec_ctx.get(), packet.get());
@@ -194,6 +206,10 @@ bool SoftwareDecoder::decode(AvPacketPtr packet,
 
 bool SoftwareDecoder::drain(OutputFormat output_format, const FrameHandler &handler) {
     if (!m_codec_ctx) {
+        return false;
+    }
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
         return false;
     }
 
@@ -379,6 +395,10 @@ bool SoftwareDecoder::convert_frame_to_nv12(AvFramePtr frame, Frame &out) {
 }
 
 void SoftwareDecoder::close() {
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return;
+    }
     m_bgr_sws_ctx.reset();
     m_sws_ctx.reset();
     m_codec_ctx.reset();

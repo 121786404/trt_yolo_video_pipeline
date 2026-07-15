@@ -1,6 +1,7 @@
 #include "graph/infer/trt/FairMotInfer.h"
 #include "graph/runtime/ProcessNode.h"
 
+#include "graph/cuda/core/CudaPrimaryContext.h"
 #include "graph/cuda/core/GpuWorkspace.h"
 #include "graph/cuda/tools/cuda_tools.h"
 #include "graph/data/DetectionResultFuture.h"
@@ -58,6 +59,7 @@ FairMotInfer::FairMotInfer(std::string infer_name,
 
 FairMotInfer::~FairMotInfer() {
     stop();
+    auto context_guard = push_cuda_context();
     if (m_stream) {
         cudaStreamSynchronize(m_stream);
     }
@@ -68,6 +70,7 @@ FairMotInfer::~FairMotInfer() {
     m_scale_factor_tensor.reset();
     m_im_shape_tensor.reset();
     m_input_tensor.reset();
+    m_trt_engine.reset();
     if (m_stream) {
         cudaStreamDestroy(m_stream);
         m_stream = nullptr;
@@ -75,6 +78,10 @@ FairMotInfer::~FairMotInfer() {
 }
 
 bool FairMotInfer::init() {
+    auto context_guard = push_cuda_context();
+    if (!context_guard) {
+        return false;
+    }
     m_trt_engine = video_pipeline::infer::TRTEngine::CreateShared(m_model_path, m_device_id);
     if (!m_trt_engine) {
         return false;
@@ -84,7 +91,6 @@ bool FairMotInfer::init() {
         return false;
     }
 
-    cudaSetDevice(m_device_id);
     checkCudaRuntime(cudaStreamCreate(&m_stream));
     m_input_tensor = std::make_shared<video_pipeline::graph::GpuTensor>();
     m_input_tensor->setStream(m_stream);
@@ -269,7 +275,6 @@ void FairMotInfer::post_process(video_pipeline::graph::BatchData::ptr &batch_dat
 }
 
 void FairMotInfer::image_to_tensor_batch(video_pipeline::graph::BatchData::ptr &batch_data) {
-    cudaSetDevice(m_device_id);
     if (!batch_data || batch_data->batch_data.empty()) {
         return;
     }

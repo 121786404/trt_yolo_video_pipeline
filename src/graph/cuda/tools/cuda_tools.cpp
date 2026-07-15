@@ -4,6 +4,8 @@
 
 #include "cuda_tools.h"
 
+#include "graph/cuda/core/CudaPrimaryContext.h"
+
 /*
  *  系统关于CUDA的功能函数
  */
@@ -89,12 +91,12 @@ std::string device_description() {
 }
 
 AutoDevice::AutoDevice(int device_id) {
-    cudaGetDevice(&old_);
-    checkCudaRuntime(cudaSetDevice(device_id));
+    context_ = std::make_unique<video_pipeline::graph::CudaPrimaryContext>(device_id);
+    if (context_->valid()) {
+        guard_ = std::make_unique<video_pipeline::graph::CudaContextGuard>(context_->push());
+    }
 }
 
-AutoDevice::~AutoDevice() {
-    checkCudaRuntime(cudaSetDevice(old_));
-}
+AutoDevice::~AutoDevice() = default;
 
 }  // namespace video_pipeline::cuda

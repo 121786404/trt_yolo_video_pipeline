@@ -3,6 +3,7 @@
 //
 
 #include "graph/infer/core/InferInstance.h"
+#include "graph/cuda/core/CudaPrimaryContext.h"
 #include "graph/runtime/ProcessNode.h"
 #include "utils/TimeTicker.h"
 
@@ -19,6 +20,7 @@ InferInstance::InferInstance(std::string infer_name,
       m_device_id(device_id),
       m_model_path(std::move(model_path)),
       m_max_batch_size(max_batch_size) {
+    m_cuda_context = std::make_unique<video_pipeline::graph::CudaPrimaryContext>(m_device_id);
     m_infer_node = std::make_shared<video_pipeline::graph::Node>(m_infer_name + "_infer_process",
                                                      video_pipeline::graph::NODE_TYPE::DES_NODE);
     m_infer_node->set_get_data_max_num(m_max_batch_size);
@@ -29,6 +31,11 @@ InferInstance::InferInstance(std::string infer_name,
     m_infer_node->set_batch_accumulate(m_max_batch_size, kBatchAccumulateUs);
     m_infer_node->set_batch_data_handler_hooker(
         [this](video_pipeline::graph::BatchData::ptr &batch_data) -> video_pipeline::graph::BatchData::ptr {
+            auto context_guard = push_cuda_context();
+            if (!context_guard) {
+                batch_data->batch_data.clear();
+                return batch_data;
+            }
             TimeTicker();
             pre_process(batch_data);
             infer_process(batch_data);
@@ -40,6 +47,11 @@ InferInstance::InferInstance(std::string infer_name,
     m_input_queue = queue;  // 保存引用，供 stop_accepting() 唤醒 BLOCK 等待者
     m_infer_node->add_input(m_infer_name + "_data_input", queue);
     m_infer_node->Start();
+}
+
+video_pipeline::graph::CudaContextGuard InferInstance::push_cuda_context() const {
+    return m_cuda_context ? m_cuda_context->push()
+                          : video_pipeline::graph::CudaContextGuard(nullptr);
 }
 
 void InferInstance::stop_accepting() {

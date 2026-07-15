@@ -4,6 +4,7 @@
 
 #include "graph/infer/triton/client/TritonGrpcClient.h"
 #include "TritonClientChecks.h"
+#include "graph/cuda/core/CudaPrimaryContext.h"
 #include "grpc_service.pb.h"
 #include "shm_utils.h"
 #include "utils/TimeTicker.h"
@@ -19,6 +20,12 @@
     }
 
 namespace video_pipeline::infer::triton {
+
+TritonGrpcClient::TritonGrpcClient(int device_id) : m_device_id(device_id) {
+    m_cuda_context =
+        std::make_unique<video_pipeline::graph::CudaPrimaryContext>(m_device_id);
+}
+
 bool TritonGrpcClient::init_client(const std::string &url, bool verbose) {
     m_url = url;
     FAIL_IF_ERR(tc::InferenceServerGrpcClient::Create(&m_client, url, verbose),
@@ -148,15 +155,16 @@ bool TritonGrpcClient::InitSharedMemory(TritonModelInfer::ptr model_infer) {
     return true;
 }
 
-void CreateCUDAIPCHandle(cudaIpcMemHandle_t *cuda_handle, void *input_d_ptr, int device_id = 0) {
-    // Set the GPU device to the desired GPU
-    FAIL_IF_CUDA_ERR(cudaSetDevice(device_id))
-
-    //  Create IPC handle for data on the gpu
+void CreateCUDAIPCHandle(cudaIpcMemHandle_t *cuda_handle, void *input_d_ptr) {
+    // The caller owns the active primary context for the allocation.
     FAIL_IF_CUDA_ERR(cudaIpcGetMemHandle(cuda_handle, input_d_ptr))
 }
 
 bool TritonGrpcClient::InitCudaSharedMemory(TritonModelInfer::ptr model_infer) {
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return false;
+    }
     // 1、注销之前的共享显存
     model_infer->m_input_region_name =
         model_infer->m_model_name + "_input_data_" + std::to_string(getpid());
@@ -168,7 +176,7 @@ bool TritonGrpcClient::InitCudaSharedMemory(TritonModelInfer::ptr model_infer) {
     cudaMalloc(&model_infer->m_input_cudashm_addr, model_infer->m_total_input_byte_size);
     CreateCUDAIPCHandle(&model_infer->m_input_cuda_handle, model_infer->m_input_cudashm_addr);
     m_client->RegisterCudaSharedMemory(model_infer->m_input_region_name,
-                                       model_infer->m_input_cuda_handle, 0 /* device_id */,
+                                       model_infer->m_input_cuda_handle, m_device_id,
                                        model_infer->m_total_input_byte_size);
     for (auto &[name, input] : model_infer->m_inputs_map) {
         model_infer->m_input_cudashm_ptr[name] =
@@ -182,7 +190,7 @@ bool TritonGrpcClient::InitCudaSharedMemory(TritonModelInfer::ptr model_infer) {
     cudaMalloc(&model_infer->m_output_cudashm_addr, model_infer->m_total_output_byte_size);
     CreateCUDAIPCHandle(&model_infer->m_output_cuda_handle, model_infer->m_output_cudashm_addr);
     m_client->RegisterCudaSharedMemory(model_infer->m_output_region_name,
-                                       model_infer->m_output_cuda_handle, 0 /* device_id */,
+                                       model_infer->m_output_cuda_handle, m_device_id,
                                        model_infer->m_total_output_byte_size);
 
     for (auto &[name, output] : model_infer->m_outputs_map) {
@@ -218,6 +226,10 @@ bool TritonGrpcClient::UnInitSharedMemory(const TritonModelInfer::ptr &model_inf
 
 bool TritonGrpcClient::UnInitCudaSharedMemory(const TritonModelInfer::ptr &model_infer) {
     if (model_infer->m_data_mode == CUDASHM) {
+        auto context_guard = m_cuda_context->push();
+        if (!context_guard) {
+            return false;
+        }
         FAIL_IF_ERR(m_client->UnregisterCudaSharedMemory(model_infer->m_input_region_name), "")
         FAIL_IF_ERR(m_client->UnregisterCudaSharedMemory(model_infer->m_output_region_name), "")
         FAIL_IF_CUDA_ERR(cudaFree(model_infer->m_input_cudashm_addr))
@@ -241,14 +253,16 @@ bool TritonGrpcClient::AddInput(const std::string &input_name, const video_pipel
         ErrorL << "error: 未初始化模型推理对象" << std::endl;
         return false;
     }
-    return m_model_infer->AddInput(input_name, tensor);
+    auto context_guard = m_cuda_context->push();
+    return context_guard && m_model_infer->AddInput(input_name, tensor);
 }
 bool TritonGrpcClient::GetOutput(const std::string &output_name, video_pipeline::graph::GpuTensor::ptr &output) {
     if (!m_model_infer) {
         ErrorL << "error: 未初始化模型推理对象" << std::endl;
         return false;
     }
-    return m_model_infer->GetOutput(output_name, output);
+    auto context_guard = m_cuda_context->push();
+    return context_guard && m_model_infer->GetOutput(output_name, output);
 }
 TritonGrpcClient::~TritonGrpcClient() {
     if (m_model_infer) {

@@ -9,6 +9,8 @@
 
 namespace video_pipeline::graph {
 
+class CudaPrimaryContext;
+
 enum class ImageDecodeOutputFormat {
     NV12 = 0,
     BGR  = 1,
@@ -36,6 +38,7 @@ private:
     bool decode_once(video_pipeline::graph::BaseData::ptr &data);
 
 private:
+    std::unique_ptr<CudaPrimaryContext> m_cuda_context;
     ImageDecodeConfig m_config;
     cudaStream_t      m_stream = nullptr;
 };

@@ -11,12 +11,17 @@
 #include <memory>
 #include <string>
 
+namespace video_pipeline::graph {
+class CudaPrimaryContext;
+}
+
 namespace video_pipeline::infer::triton {
 
 class TritonGrpcClient : public TritonClient {
 public:
     typedef std::shared_ptr<TritonGrpcClient> ptr;
 
+    explicit TritonGrpcClient(int device_id = 0);
     ~TritonGrpcClient();
 
 public:
@@ -68,9 +73,12 @@ private:
     bool UnInitCudaSharedMemory(const TritonModelInfer::ptr &model_infer);
 
 private:
+    // Keep the CUDA IPC allocations alive in the exact primary context until
+    // after the model state has released them.
+    std::unique_ptr<video_pipeline::graph::CudaPrimaryContext> m_cuda_context;
+    int                                                        m_device_id = 0;
     std::unique_ptr<tc::InferenceServerGrpcClient> m_client      = nullptr;
     std::shared_ptr<TritonModelInfer>              m_model_infer = nullptr;
-
 };
 
 }  // namespace video_pipeline::infer::triton

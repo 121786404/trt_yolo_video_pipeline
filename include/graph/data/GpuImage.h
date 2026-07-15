@@ -42,7 +42,7 @@ struct GpuImageData {
     std::array<GpuImagePlane, kGpuImageMaxPlanes> planes{};
 };
 
-class GpuImage {
+class GpuImage : public std::enable_shared_from_this<GpuImage> {
 public:
     using Cleanup = std::function<void(const GpuImageData &)>;
 

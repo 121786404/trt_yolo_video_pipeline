@@ -11,11 +11,12 @@
 
 namespace video_pipeline::graph {
 
-JpegSaveNode::JpegSaveNode(std::string name, std::string out_dir, double interval_sec)
+JpegSaveNode::JpegSaveNode(std::string name, std::string out_dir,
+                           double interval_sec, int device_id)
     : video_pipeline::graph::Node(std::move(name), video_pipeline::graph::NODE_TYPE::DES_NODE)
 #ifdef ENABLE_NVJPEG
       ,
-      m_jpeg(std::make_unique<video_pipeline::codec::NvJpegEncoder>()),
+      m_jpeg(std::make_unique<video_pipeline::codec::NvJpegEncoder>(device_id)),
       m_out_dir(std::move(out_dir)),
       m_interval(interval_sec)
 #endif
@@ -26,6 +27,7 @@ JpegSaveNode::JpegSaveNode(std::string name, std::string out_dir, double interva
 #else
     (void)out_dir;
     (void)interval_sec;
+    (void)device_id;
 #endif
 }
 

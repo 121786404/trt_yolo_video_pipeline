@@ -7,6 +7,7 @@
 
 #include "graph/data/AffineMatrix.h"
 #include "graph/data/GpuTensor.h"
+#include "graph/cuda/core/CudaPrimaryContext.h"
 #include "graph/cuda/core/GpuWorkspace.h"
 #include "graph/cuda/tools/cuda_tools.h"
 #include "graph/data/DetectionResultFuture.h"
@@ -126,6 +127,7 @@ YoloInfer::YoloInfer(std::string infer_name,
 
 YoloInfer::~YoloInfer() {
     stop();
+    auto context_guard = push_cuda_context();
     if (m_stream) {
         cudaStreamSynchronize(m_stream);
     }
@@ -137,6 +139,7 @@ YoloInfer::~YoloInfer() {
     m_boxes_output.tensor.reset();
     m_num_output.tensor.reset();
     m_input_tensor.reset();
+    m_trt_engine.reset();
     if (m_stream) {
         cudaStreamDestroy(m_stream);
         m_stream = nullptr;
@@ -144,6 +147,10 @@ YoloInfer::~YoloInfer() {
 }
 
 bool YoloInfer::init() {
+    auto context_guard = push_cuda_context();
+    if (!context_guard) {
+        return false;
+    }
     m_trt_engine = video_pipeline::infer::TRTEngine::CreateShared(m_model_path, m_device_id);
     if (!m_trt_engine) {
         return false;
@@ -152,7 +159,6 @@ bool YoloInfer::init() {
     m_trt_engine->print();
     m_dynamic = m_trt_engine->has_dynamic_dim();
 
-    cudaSetDevice(m_device_id);
     checkCudaRuntime(cudaStreamCreate(&m_stream));
 
     if (!init_bindings()) {
@@ -616,8 +622,6 @@ void YoloInfer::compute_preprocess_matrix(video_pipeline::cuda::AffineMatrix &af
 void YoloInfer::image_to_tensor(video_pipeline::graph::BaseData::ptr           &data,
                                          std::shared_ptr<video_pipeline::graph::GpuTensor> &tensor,
                                          int                            ibatch) {
-    cudaSetDevice(m_device_id);
-
     int input_w = tensor->dim(3);
     int input_h = tensor->dim(2);
     if (!data->GPU_IMAGE ||
@@ -652,7 +656,6 @@ void YoloInfer::image_to_tensor(video_pipeline::graph::BaseData::ptr           &
 
 void YoloInfer::image_to_tensor_batch(video_pipeline::graph::BatchData::ptr          &batch_data,
                                                std::shared_ptr<video_pipeline::graph::GpuTensor> &tensor) {
-    cudaSetDevice(m_device_id);
     int N = static_cast<int>(batch_data->batch_data.size());
     if (N == 0) {
         return;

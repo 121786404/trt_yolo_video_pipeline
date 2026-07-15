@@ -1,5 +1,5 @@
 //
-// 直接调用 NVIDIA Video Codec SDK (NvEncodeAPI) 的硬件 H.264 编码器实现。
+// 直接调用 NVIDIA Video Codec SDK (NvEncodeAPI) 的硬件 H.264/H.265 编码器实现。
 //
 #include "NvEncoder.h"
 
@@ -31,35 +31,25 @@ NvEncoder::~NvEncoder() {
 }
 
 bool NvEncoder::init_cuda() {
-    CUresult r = cuInit(0);
-    if (r != CUDA_SUCCESS) {
-        ErrorL << "cuInit failed: " << (int)r;
-        return false;
-    }
-    CUdevice dev;
-    if (cuDeviceGet(&dev, m_device_id) != CUDA_SUCCESS) {
-        ErrorL << "cuDeviceGet failed, device_id=" << m_device_id;
-        return false;
-    }
     // 关键：复用该 device 的 primary context（与 CUDA runtime / TensorRT 推理共享同一 context），
     // 不要用 cuCtxCreate 新建独立 context —— 否则与同卡上的 TRT 推理产生 GPU 状态干扰，
     // 导致推理结果异常（出现空路面误检框）。
-    if (cuDevicePrimaryCtxRetain(&m_cu_ctx, dev) != CUDA_SUCCESS) {
-        ErrorL << "cuDevicePrimaryCtxRetain failed";
+    m_cuda_context = std::make_unique<video_pipeline::graph::CudaPrimaryContext>(m_device_id);
+    if (!m_cuda_context->valid()) {
+        m_cuda_context.reset();
         return false;
     }
-    cuCtxSetCurrent(m_cu_ctx);
     return true;
 }
 
 bool NvEncoder::build_param_ctx(const uint8_t *extradata, int size) {
-    const AVCodec *codec = avcodec_find_encoder(AV_CODEC_ID_H264);
+    const AVCodec *codec = avcodec_find_encoder(m_codec_id);
     m_param_ctx          = makeAvCodecContext(codec);
     if (!m_param_ctx) {
         ErrorL << "alloc param codec context failed";
         return false;
     }
-    m_param_ctx->codec_id   = AV_CODEC_ID_H264;
+    m_param_ctx->codec_id   = m_codec_id;
     m_param_ctx->codec_type = AVMEDIA_TYPE_VIDEO;
     m_param_ctx->width      = m_nv_width;
     m_param_ctx->height     = m_nv_height;
@@ -81,7 +71,15 @@ bool NvEncoder::open() {
     if (m_opened) {
         return true;
     }
+    if (m_codec_id != AV_CODEC_ID_H264 && m_codec_id != AV_CODEC_ID_HEVC) {
+        ErrorL << "NvEncoder only supports H.264 and HEVC";
+        return false;
+    }
     if (!init_cuda()) {
+        return false;
+    }
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
         return false;
     }
 
@@ -93,12 +91,13 @@ bool NvEncoder::open() {
     NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS sp{};
     sp.version    = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
     sp.deviceType = NV_ENC_DEVICE_TYPE_CUDA;
-    sp.device     = m_cu_ctx;
+    sp.device     = m_cuda_context->handle();
     sp.apiVersion = NVENCAPI_VERSION;
     NVENC_CHECK(m_fn.nvEncOpenEncodeSessionEx(&sp, &m_nv_enc), "nvEncOpenEncodeSessionEx failed");
 
     // 3. 取 preset 配置并改成 CBR + 无 B 帧（同步一进一出）
-    GUID                codec_guid  = NV_ENC_CODEC_H264_GUID;
+    GUID                codec_guid  = m_codec_id == AV_CODEC_ID_HEVC ? NV_ENC_CODEC_HEVC_GUID
+                                                                  : NV_ENC_CODEC_H264_GUID;
     GUID                preset_guid = NV_ENC_PRESET_P3_GUID;
     NV_ENC_TUNING_INFO  tuning      = NV_ENC_TUNING_INFO_LOW_LATENCY;
 
@@ -116,8 +115,13 @@ bool NvEncoder::open() {
     enc_cfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
     enc_cfg.rcParams.averageBitRate  = m_nv_bitrate;
     enc_cfg.rcParams.maxBitRate      = m_nv_bitrate;
-    enc_cfg.encodeCodecConfig.h264Config.idrPeriod    = enc_cfg.gopLength;
-    enc_cfg.encodeCodecConfig.h264Config.repeatSPSPPS = 1;
+    if (m_codec_id == AV_CODEC_ID_HEVC) {
+        enc_cfg.encodeCodecConfig.hevcConfig.idrPeriod    = enc_cfg.gopLength;
+        enc_cfg.encodeCodecConfig.hevcConfig.repeatSPSPPS = 1;
+    } else {
+        enc_cfg.encodeCodecConfig.h264Config.idrPeriod    = enc_cfg.gopLength;
+        enc_cfg.encodeCodecConfig.h264Config.repeatSPSPPS = 1;
+    }
 
     NV_ENC_INITIALIZE_PARAMS init{};
     init.version         = NV_ENC_INITIALIZE_PARAMS_VER;
@@ -136,14 +140,7 @@ bool NvEncoder::open() {
     init.encodeConfig    = &enc_cfg;
     NVENC_CHECK(m_fn.nvEncInitializeEncoder(m_nv_enc, &init), "nvEncInitializeEncoder failed");
 
-    // 4. 输入直接注册 GpuImage，只需创建输出码流 buffer。
-    NV_ENC_CREATE_BITSTREAM_BUFFER cbb{};
-    cbb.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
-    NVENC_CHECK(m_fn.nvEncCreateBitstreamBuffer(m_nv_enc, &cbb),
-                "nvEncCreateBitstreamBuffer failed");
-    m_output = cbb.bitstreamBuffer;
-
-    // 5. 取 SPS/PPS 作为 muxer 的 extradata
+    // 4. 取参数集 作为 muxer 的 extradata
     uint8_t  spspps[1024];
     uint32_t spspps_size = 0;
     NV_ENC_SEQUENCE_PARAM_PAYLOAD seq{};
@@ -157,15 +154,122 @@ bool NvEncoder::open() {
         return false;
     }
 
-    m_opened = true;
+    m_eos_sent = false;
+    m_opened   = true;
     InfoL << "NvEncoder(NVENC direct) opened: " << m_nv_width << "x" << m_nv_height << "@"
-          << m_nv_fps << " bitrate=" << m_nv_bitrate;
+          << m_nv_fps << " " << (m_codec_id == AV_CODEC_ID_HEVC ? "HEVC" : "H264")
+          << " bitrate=" << m_nv_bitrate;
     return true;
 }
 
+NV_ENC_OUTPUT_PTR NvEncoder::acquire_output_buffer() {
+    if (!m_free_outputs.empty()) {
+        auto output = m_free_outputs.back();
+        m_free_outputs.pop_back();
+        return output;
+    }
+
+    NV_ENC_CREATE_BITSTREAM_BUFFER create{};
+    create.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
+    NVENCSTATUS status = m_fn.nvEncCreateBitstreamBuffer(m_nv_enc, &create);
+    if (status != NV_ENC_SUCCESS) {
+        ErrorL << "nvEncCreateBitstreamBuffer failed (NVENCSTATUS=" << (int)status << ")";
+        return nullptr;
+    }
+    return create.bitstreamBuffer;
+}
+
+void NvEncoder::recycle_output_buffer(NV_ENC_OUTPUT_PTR output) {
+    if (output) {
+        m_free_outputs.push_back(output);
+    }
+}
+
+void NvEncoder::release_task(EncodeTask &task, bool recycle_output) {
+    if (m_nv_enc && task.mapped_resource) {
+        m_fn.nvEncUnmapInputResource(m_nv_enc, task.mapped_resource);
+        task.mapped_resource = nullptr;
+    }
+    if (m_nv_enc && task.registered_resource) {
+        m_fn.nvEncUnregisterResource(m_nv_enc, task.registered_resource);
+        task.registered_resource = nullptr;
+    }
+    task.image_owner.reset();
+
+    if (task.output_buffer) {
+        if (recycle_output) {
+            recycle_output_buffer(task.output_buffer);
+        } else if (m_nv_enc) {
+            m_fn.nvEncDestroyBitstreamBuffer(m_nv_enc, task.output_buffer);
+        }
+        task.output_buffer = nullptr;
+    }
+}
+
+void NvEncoder::make_pending_tasks_ready() {
+    while (!m_pending_tasks.empty()) {
+        m_ready_tasks.emplace_back(std::move(m_pending_tasks.front()));
+        m_pending_tasks.pop_front();
+    }
+}
+
+bool NvEncoder::receive_packet(AvPacketPtr &packet) {
+    if (m_ready_tasks.empty()) {
+        return false;
+    }
+
+    auto &task = m_ready_tasks.front();
+    NV_ENC_LOCK_BITSTREAM lock{};
+    lock.version         = NV_ENC_LOCK_BITSTREAM_VER;
+    lock.outputBitstream = task.output_buffer;
+    NVENCSTATUS status = m_fn.nvEncLockBitstream(m_nv_enc, &lock);
+    if (status != NV_ENC_SUCCESS) {
+        ErrorL << "nvEncLockBitstream failed (NVENCSTATUS=" << (int)status << ")";
+        return false;
+    }
+
+    int ret = av_new_packet(packet.get(), (int)lock.bitstreamSizeInBytes);
+    if (ret >= 0) {
+        memcpy(packet->data, lock.bitstreamBufferPtr, lock.bitstreamSizeInBytes);
+        packet->pts = lock.outputTimeStamp;
+        packet->dts = lock.outputTimeStamp;
+        if (lock.pictureType == NV_ENC_PIC_TYPE_IDR || lock.pictureType == NV_ENC_PIC_TYPE_I) {
+            packet->flags |= AV_PKT_FLAG_KEY;
+        }
+    }
+
+    NVENCSTATUS unlock_status = m_fn.nvEncUnlockBitstream(m_nv_enc, task.output_buffer);
+    EncodeTask completed = std::move(task);
+    m_ready_tasks.pop_front();
+    release_task(completed, true);
+
+    if (ret < 0) {
+        ErrorL << "av_new_packet failed";
+        return false;
+    }
+    if (unlock_status != NV_ENC_SUCCESS) {
+        ErrorL << "nvEncUnlockBitstream failed (NVENCSTATUS=" << (int)unlock_status << ")";
+        return false;
+    }
+    return true;
+}
+
+void NvEncoder::clear_tasks() {
+    while (!m_ready_tasks.empty()) {
+        auto task = std::move(m_ready_tasks.front());
+        m_ready_tasks.pop_front();
+        release_task(task, false);
+    }
+    while (!m_pending_tasks.empty()) {
+        auto task = std::move(m_pending_tasks.front());
+        m_pending_tasks.pop_front();
+        release_task(task, false);
+    }
+}
+
 bool NvEncoder::encode(const video_pipeline::graph::GpuImage &image, AvPacketPtr &packet, int64_t pts) {
-    if (!m_opened) {
-        ErrorL << "NvEncoder not opened";
+    if (!m_opened || m_eos_sent) {
+        ErrorL << "NvEncoder is not accepting frames";
         return false;
     }
     if (!image.isNv12() || image.width() != m_nv_width || image.height() != m_nv_height) {
@@ -173,14 +277,25 @@ bool NvEncoder::encode(const video_pipeline::graph::GpuImage &image, AvPacketPtr
                << image.width() << "x" << image.height();
         return false;
     }
-    const auto &y = image.plane(0);
+
+    const auto &y  = image.plane(0);
     const auto &uv = image.plane(1);
     if (uv.basePtr != y.basePtr + static_cast<size_t>(y.rowStride) * image.height()) {
         ErrorL << "NvEncoder requires pitch-linear contiguous NV12 planes";
         return false;
     }
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return false;
+    }
 
-    // 1. 把 GPU 上的 NV12 device 指针注册为 NVENC 输入资源(零拷贝)
+    EncodeTask task;
+    task.image_owner   = image.shared_from_this();
+    task.output_buffer = acquire_output_buffer();
+    if (!task.output_buffer) {
+        return false;
+    }
+
     NV_ENC_REGISTER_RESOURCE reg{};
     reg.version            = NV_ENC_REGISTER_RESOURCE_VER;
     reg.resourceType       = NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR;
@@ -189,77 +304,104 @@ bool NvEncoder::encode(const video_pipeline::graph::GpuImage &image, AvPacketPtr
     reg.pitch              = y.rowStride;
     reg.resourceToRegister = y.basePtr;
     reg.bufferFormat       = NV_ENC_BUFFER_FORMAT_NV12;
-    NVENC_CHECK(m_fn.nvEncRegisterResource(m_nv_enc, &reg), "nvEncRegisterResource failed");
+    NVENCSTATUS status = m_fn.nvEncRegisterResource(m_nv_enc, &reg);
+    if (status != NV_ENC_SUCCESS) {
+        ErrorL << "nvEncRegisterResource failed (NVENCSTATUS=" << (int)status << ")";
+        release_task(task, true);
+        return false;
+    }
+    task.registered_resource = reg.registeredResource;
 
     NV_ENC_MAP_INPUT_RESOURCE map{};
     map.version            = NV_ENC_MAP_INPUT_RESOURCE_VER;
-    map.registeredResource = reg.registeredResource;
-    if (m_fn.nvEncMapInputResource(m_nv_enc, &map) != NV_ENC_SUCCESS) {
-        ErrorL << "nvEncMapInputResource failed";
-        m_fn.nvEncUnregisterResource(m_nv_enc, reg.registeredResource);
+    map.registeredResource = task.registered_resource;
+    status = m_fn.nvEncMapInputResource(m_nv_enc, &map);
+    if (status != NV_ENC_SUCCESS) {
+        ErrorL << "nvEncMapInputResource failed (NVENCSTATUS=" << (int)status << ")";
+        release_task(task, true);
+        return false;
+    }
+    task.mapped_resource = map.mappedResource;
+
+    NV_ENC_PIC_PARAMS params{};
+    params.version         = NV_ENC_PIC_PARAMS_VER;
+    params.inputBuffer     = task.mapped_resource;
+    params.outputBitstream = task.output_buffer;
+    params.bufferFmt       = NV_ENC_BUFFER_FORMAT_NV12;
+    params.inputWidth      = m_nv_width;
+    params.inputHeight     = m_nv_height;
+    params.inputPitch      = y.rowStride;
+    params.pictureStruct   = NV_ENC_PIC_STRUCT_FRAME;
+    params.inputTimeStamp  = pts != AV_NOPTS_VALUE ? pts : m_pts++;
+
+    status = m_fn.nvEncEncodePicture(m_nv_enc, &params);
+    if (status != NV_ENC_SUCCESS && status != NV_ENC_ERR_NEED_MORE_INPUT) {
+        ErrorL << "nvEncEncodePicture failed (NVENCSTATUS=" << (int)status << ")";
+        release_task(task, true);
         return false;
     }
 
-    // 2. 编码
-    NV_ENC_PIC_PARAMS pp{};
-    pp.version         = NV_ENC_PIC_PARAMS_VER;
-    pp.inputBuffer     = map.mappedResource;
-    pp.outputBitstream = m_output;
-    pp.bufferFmt       = NV_ENC_BUFFER_FORMAT_NV12;
-    pp.inputWidth      = m_nv_width;
-    pp.inputHeight     = m_nv_height;
-    pp.inputPitch      = y.rowStride;
-    pp.pictureStruct   = NV_ENC_PIC_STRUCT_FRAME;
-    pp.inputTimeStamp  = (pts != AV_NOPTS_VALUE) ? pts : m_pts++;
-    NVENCSTATUS enc_st = m_fn.nvEncEncodePicture(m_nv_enc, &pp);
+    m_pending_tasks.emplace_back(std::move(task));
+    if (status == NV_ENC_SUCCESS) {
+        // Linux 同步模式且 lookahead=0：SUCCESS 表示此前提交的 pending task 均可取流。
+        make_pending_tasks_ready();
+    }
+    return receive_packet(packet);
+}
 
-    // 输入资源已被消费，先解除映射/注册
-    m_fn.nvEncUnmapInputResource(m_nv_enc, map.mappedResource);
-    m_fn.nvEncUnregisterResource(m_nv_enc, reg.registeredResource);
-    if (enc_st != NV_ENC_SUCCESS) {
-        ErrorL << "nvEncEncodePicture failed (NVENCSTATUS=" << (int)enc_st << ")";
+bool NvEncoder::flush(AvPacketPtr &packet) {
+    if (!m_opened || !m_nv_enc) {
+        return false;
+    }
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
         return false;
     }
 
-    // 3. 取出码流写入 AVPacket；lb.outputTimeStamp 即 inputTimeStamp 透传
-    NV_ENC_LOCK_BITSTREAM lb{};
-    lb.version         = NV_ENC_LOCK_BITSTREAM_VER;
-    lb.outputBitstream = m_output;
-    NVENC_CHECK(m_fn.nvEncLockBitstream(m_nv_enc, &lb), "nvEncLockBitstream failed");
+    if (!m_eos_sent) {
+        NV_ENC_PIC_PARAMS params{};
+        params.version        = NV_ENC_PIC_PARAMS_VER;
+        params.encodePicFlags = NV_ENC_PIC_FLAG_EOS;
+        NVENCSTATUS status = m_fn.nvEncEncodePicture(m_nv_enc, &params);
+        if (status != NV_ENC_SUCCESS) {
+            ErrorL << "NVENC EOS failed (NVENCSTATUS=" << (int)status << ")";
+            return false;
+        }
+        m_eos_sent = true;
+        make_pending_tasks_ready();
+    }
 
-    int ret = av_new_packet(packet.get(), (int)lb.bitstreamSizeInBytes);
-    if (ret < 0) {
-        m_fn.nvEncUnlockBitstream(m_nv_enc, m_output);
-        ErrorL << "av_new_packet failed";
-        return false;
-    }
-    memcpy(packet->data, lb.bitstreamBufferPtr, lb.bitstreamSizeInBytes);
-    packet->pts = lb.outputTimeStamp;
-    packet->dts = lb.outputTimeStamp;
-    if (lb.pictureType == NV_ENC_PIC_TYPE_IDR || lb.pictureType == NV_ENC_PIC_TYPE_I) {
-        packet->flags |= AV_PKT_FLAG_KEY;
-    }
-    m_fn.nvEncUnlockBitstream(m_nv_enc, m_output);
-    return true;
+    return receive_packet(packet);
 }
 
 void NvEncoder::close() {
-    if (m_nv_enc) {
-        if (m_output) {
-            m_fn.nvEncDestroyBitstreamBuffer(m_nv_enc, m_output);
+    if (m_cuda_context) {
+        {
+            auto context_guard = m_cuda_context->push();
+            if (!context_guard) {
+                return;
+            }
+
+            clear_tasks();
+            if (m_nv_enc) {
+                for (auto output : m_free_outputs) {
+                    if (output) {
+                        m_fn.nvEncDestroyBitstreamBuffer(m_nv_enc, output);
+                    }
+                }
+                m_free_outputs.clear();
+                m_fn.nvEncDestroyEncoder(m_nv_enc);
+                m_nv_enc = nullptr;
+            }
         }
-        m_fn.nvEncDestroyEncoder(m_nv_enc);
-        m_nv_enc = nullptr;
-        m_output = nullptr;
+        m_cuda_context.reset();
+    } else {
+        clear_tasks();
     }
-    if (m_cu_ctx) {
-        // 注意：cuvid 解码器与本编码器共享同一 device primary context。
-        // 若在此 cuDevicePrimaryCtxRelease，可能令引用计数提前归零、销毁该 context，
-        // 导致解码器析构(avcodec_free_context→cuCtxDestroy)再次销毁同一 context 触发 double free。
-        // 故不在此主动 Release，retain 由进程退出时统一回收。
-        m_cu_ctx = nullptr;
-    }
-    m_opened = false;
+
+    m_param_ctx.reset();
+    m_eos_sent = false;
+    m_opened   = false;
 }
 
 }  // namespace video_pipeline::codec

@@ -34,21 +34,16 @@ IxEncoder::~IxEncoder() {
 }
 
 bool IxEncoder::init_cuda() {
-    if (cuInit(0) != CUDA_SUCCESS) {
-        ErrorL << "cuInit failed";
-        return false;
-    }
-    CUdevice dev;
-    if (cuDeviceGet(&dev, m_device_id) != CUDA_SUCCESS) {
-        ErrorL << "cuDeviceGet failed, device_id=" << m_device_id;
-        return false;
-    }
     // 复用 primary context（与 IxDecoder 共享），GpuImage 的 device plane 可直接执行 D2D 拷贝。
-    if (cuDevicePrimaryCtxRetain(&m_cu_ctx, dev) != CUDA_SUCCESS) {
-        ErrorL << "cuDevicePrimaryCtxRetain failed";
+    m_cuda_context = std::make_unique<video_pipeline::graph::CudaPrimaryContext>(m_device_id);
+    if (!m_cuda_context->valid()) {
+        m_cuda_context.reset();
         return false;
     }
-    cuCtxSetCurrent(m_cu_ctx);
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return false;
+    }
     if (cuStreamCreate(&m_stream, CU_STREAM_NON_BLOCKING) != CUDA_SUCCESS) {
         ErrorL << "cuStreamCreate failed";
         return false;
@@ -94,7 +89,8 @@ bool IxEncoder::open_session() {
     init.encodeConfig.nv21              = 0;
     init.encodeConfig.encodeCodecConfig = &codec_cfg;
 
-    IXENC_CHECK(NvEncOpenEncodeSessionEx(m_cu_ctx, &m_enc, &init), "NvEncOpenEncodeSessionEx failed");
+    IXENC_CHECK(NvEncOpenEncodeSessionEx(m_cuda_context->handle(), &m_enc, &init),
+                "NvEncOpenEncodeSessionEx failed");
 
     IXENC_CHECK(NvEncGetFrameSize(m_enc, &m_frame_size), "NvEncGetFrameSize failed");
     if (m_frame_size <= 0) {
@@ -129,7 +125,17 @@ bool IxEncoder::open() {
     if (!init_cuda()) {
         return false;
     }
-    if (!open_session()) {
+    bool session_opened = false;
+    {
+        auto context_guard = m_cuda_context->push();
+        if (!context_guard) {
+            return false;
+        }
+        session_opened = open_session();
+    }
+    // close() releases the retained context, so it must run after the push
+    // guard above has restored the caller's context stack.
+    if (!session_opened) {
         close();
         return false;
     }
@@ -391,7 +397,10 @@ bool IxEncoder::encode(const video_pipeline::graph::GpuImage &image, AvPacketPtr
                << image.width() << "x" << image.height();
         return false;
     }
-    cuCtxSetCurrent(m_cu_ctx);
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return false;
+    }
 
     // 编码器注册缓冲是紧凑 NV12。常规紧凑输入保持单次 D2D 快路径；只有带 pitch 或
     // Y/UV 分离的输入才按 plane 做二维拷贝。
@@ -452,7 +461,10 @@ bool IxEncoder::flush(AvPacketPtr &packet) {
     if (!m_opened || !m_enc) {
         return false;
     }
-    cuCtxSetCurrent(m_cu_ctx);
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return false;
+    }
     if (!m_eos_sent) {
         // SDK 用 host buffer 发 EOS：nvEncEncodePicture(enc, host_ptr, 0)
         NvEncEncodePicture(m_enc, m_input_buf, 0);
@@ -500,17 +512,21 @@ void IxEncoder::teardown_session() {
 }
 
 void IxEncoder::close() {
-    teardown_session();
-    if (m_stream) {
-        cuStreamDestroy(m_stream);
-        m_stream = nullptr;
-    }
-    if (m_cu_ctx) {
-        CUdevice dev;
-        if (cuDeviceGet(&dev, m_device_id) == CUDA_SUCCESS) {
-            cuDevicePrimaryCtxRelease(dev);
+    if (m_cuda_context) {
+        {
+            auto context_guard = m_cuda_context->push();
+            if (!context_guard) {
+                return;
+            }
+            teardown_session();
+            if (m_stream) {
+                cuStreamDestroy(m_stream);
+                m_stream = nullptr;
+            }
         }
-        m_cu_ctx = nullptr;
+        m_cuda_context.reset();
+    } else {
+        teardown_session();
     }
     m_opened = false;
 }

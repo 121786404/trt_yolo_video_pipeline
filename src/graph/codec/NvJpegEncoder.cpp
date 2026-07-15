@@ -24,8 +24,9 @@ namespace video_pipeline::codec {
         }                                                                                          \
     } while (0)
 
-NvJpegEncoder::NvJpegEncoder() {
-    if (!m_cuda_context.set_current()) {
+NvJpegEncoder::NvJpegEncoder(int device_id) : m_cuda_context(device_id) {
+    auto context_guard = m_cuda_context.push();
+    if (!context_guard) {
         ErrorL << "NvJpegEncoder failed to activate CUDA context";
         return;
     }
@@ -51,7 +52,10 @@ NvJpegEncoder::NvJpegEncoder() {
 
 NvJpegEncoder::~NvJpegEncoder() {
     // Keep the primary context current until nvJPEG state, allocations and stream are gone.
-    m_cuda_context.set_current();
+    auto context_guard = m_cuda_context.push();
+    if (!context_guard) {
+        return;
+    }
     if (m_params) {
         nvjpegEncoderParamsDestroy(m_params);
         m_params = nullptr;
@@ -77,6 +81,10 @@ bool NvJpegEncoder::encode_nv12(const video_pipeline::graph::GpuImage &image, st
     }
     if (!image.isNv12()) {
         ErrorL << "NvJpegEncoder expects NV12 GpuImage";
+        return false;
+    }
+    auto context_guard = m_cuda_context.push();
+    if (!context_guard) {
         return false;
     }
     const auto &y = image.plane(0);

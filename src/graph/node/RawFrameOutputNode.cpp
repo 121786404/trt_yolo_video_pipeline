@@ -1,5 +1,6 @@
 #include "graph/node/RawFrameOutputNode.h"
 
+#include "graph/cuda/core/CudaPrimaryContext.h"
 #include "graph/cuda/tools/cuda_tools.h"
 #include "utils/logger.h"
 
@@ -20,6 +21,7 @@ RawFrameOutputNode::RawFrameOutputNode(std::string name,
                                        int         fps,
                                        int         max_frames)
     : video_pipeline::graph::Node(std::move(name), video_pipeline::graph::NODE_TYPE::MID_NODE),
+      m_cuda_context(std::make_unique<CudaPrimaryContext>(0)),
       m_output_path(std::move(output_path)),
       m_width(width),
       m_height(height),
@@ -154,6 +156,11 @@ video_pipeline::graph::BaseData::ptr RawFrameOutputNode::handle_data(video_pipel
         return data;
     }
     if (m_max_frames > 0 && m_frame_count >= m_max_frames) {
+        return data;
+    }
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        ErrorL << "RawFrameOutputNode failed to activate CUDA context";
         return data;
     }
 

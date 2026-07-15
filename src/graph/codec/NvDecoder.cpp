@@ -21,16 +21,20 @@ NvDecoder::~NvDecoder() {
 }
 
 bool NvDecoder::init_cuda() {
-    CU_CHECK(cuInit(0), "cuInit failed");
-    CUdevice dev;
-    CU_CHECK(cuDeviceGet(&dev, m_device_id), "cuDeviceGet failed");
     // 复用该 device 的 primary context（与 CUDA runtime / TensorRT 推理、NVENC 编码共享），
     // 这样解码出的 GPU NV12 指针在推理/编码线程里可直接用，无需跨 context 拷贝。
-    CU_CHECK(cuDevicePrimaryCtxRetain(&m_ctx, dev), "cuDevicePrimaryCtxRetain failed");
-    CU_CHECK(cuvidCtxLockCreate(&m_ctxlock, m_ctx), "cuvidCtxLockCreate failed");
+    m_cuda_context = std::make_unique<video_pipeline::graph::CudaPrimaryContext>(m_device_id);
+    if (!m_cuda_context->valid()) {
+        m_cuda_context.reset();
+        return false;
+    }
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return false;
+    }
+    CU_CHECK(cuvidCtxLockCreate(&m_ctxlock, m_cuda_context->handle()), "cuvidCtxLockCreate failed");
     // per-decoder 流(建在 primary context 上)。NV12 的 cuMemcpy2DAsync 走它 + 只同步本流，
     // 避免原来 cuMemcpy2D 用 null 流做设备级同步、把各解码器/推理实例串起来。
-    cudaSetDevice(m_device_id);
     cudaError_t cer = cudaStreamCreate(&m_stream);
     if (cer != cudaSuccess) {
         ErrorL << "cudaStreamCreate failed: " << cudaGetErrorString(cer);
@@ -58,6 +62,10 @@ bool NvDecoder::open(const Config &config) {
     if (!init_cuda()) {
         return false;
     }
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return false;
+    }
 
     CUVIDPARSERPARAMS pp{};
     pp.CodecType              = m_codec;
@@ -75,30 +83,35 @@ bool NvDecoder::open(const Config &config) {
 }
 
 void NvDecoder::close() {
-    if (m_parser) {
-        cuvidDestroyVideoParser(m_parser);
-        m_parser = nullptr;
-    }
-    if (m_decoder) {
-        cuvidDestroyDecoder(m_decoder);
-        m_decoder = nullptr;
-    }
-    // 先清空残留 NV12 + 复用池（在 ctx 仍有效时释放；在途帧会延后到下游释放，sync cudaFree 安全）。
-    std::queue<Frame> empty;
-    std::swap(m_frames, empty);
-    m_nv12_pool.clear();
-    // m_stream 不显式销毁：每帧拷贝后都已 cudaStreamSynchronize，无在途工作，但与每实例推理
-    // m_stream 保持一致，交由进程退出回收(primary ctx 共享、长生命周期)，省去销毁时序顾虑。
-    if (m_ctxlock) {
-        cuvidCtxLockDestroy(m_ctxlock);
-        m_ctxlock = nullptr;
-    }
-    if (m_ctx) {
-        CUdevice dev;
-        if (cuDeviceGet(&dev, m_device_id) == CUDA_SUCCESS) {
-            cuDevicePrimaryCtxRelease(dev);
+    if (m_cuda_context) {
+        {
+            auto context_guard = m_cuda_context->push();
+            if (!context_guard) {
+                return;
+            }
+
+            if (m_parser) {
+                cuvidDestroyVideoParser(m_parser);
+                m_parser = nullptr;
+            }
+            if (m_decoder) {
+                cuvidDestroyDecoder(m_decoder);
+                m_decoder = nullptr;
+            }
+            // 先清空残留 NV12 + 复用池（在 context 仍有效时释放）。
+            std::queue<Frame> empty;
+            std::swap(m_frames, empty);
+            m_nv12_pool.clear();
+            if (m_stream) {
+                cudaStreamDestroy(m_stream);
+                m_stream = nullptr;
+            }
+            if (m_ctxlock) {
+                cuvidCtxLockDestroy(m_ctxlock);
+                m_ctxlock = nullptr;
+            }
         }
-        m_ctx = nullptr;
+        m_cuda_context.reset();
     }
     m_opened = false;
 }
@@ -283,8 +296,11 @@ bool NvDecoder::submit(const uint8_t *data, size_t size, int64_t pts) {
     if (!m_parser) {
         return false;
     }
-    // 在解码线程把 primary context 设为当前，map/cuMemcpy2D 才能拿到正确 device 指针
-    cuCtxPushCurrent(m_ctx);
+    // Parser 回调在本调用线程同步执行，guard 同时覆盖 map/copy/unmap。
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return false;
+    }
 
     CUVIDSOURCEDATAPACKET pkt{};
     pkt.payload      = data;
@@ -297,8 +313,6 @@ bool NvDecoder::submit(const uint8_t *data, size_t size, int64_t pts) {
 
     CUresult r = cuvidParseVideoData(m_parser, &pkt);
 
-    CUcontext dummy;
-    cuCtxPopCurrent(&dummy);
     if (r != CUDA_SUCCESS) {
         ErrorL << "cuvidParseVideoData failed (" << (int)r << ")";
         return false;

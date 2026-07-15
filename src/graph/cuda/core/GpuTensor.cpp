@@ -192,7 +192,10 @@ GpuTensor &GpuTensor::copyToDevice(bool copy) {
     }
     storage_->deviceData(sizeBytes_, false);
     if (copy && storage_->hostData()) {
-        video_pipeline::cuda::AutoDevice device(deviceId_);
+        auto contextGuard = storage_->activateContext();
+        if (!contextGuard) {
+            throw std::runtime_error("failed to activate GPU tensor context");
+        }
         checkCudaRuntime(cudaMemcpyAsync(storage_->deviceData(), storage_->hostData(),
                                          sizeBytes_, cudaMemcpyHostToDevice, stream_));
     }
@@ -206,7 +209,10 @@ GpuTensor &GpuTensor::copyToHost(bool copy) {
     }
     storage_->hostData(sizeBytes_);
     if (copy && storage_->deviceData()) {
-        video_pipeline::cuda::AutoDevice device(deviceId_);
+        auto contextGuard = storage_->activateContext();
+        if (!contextGuard) {
+            throw std::runtime_error("failed to activate GPU tensor context");
+        }
         checkCudaRuntime(cudaMemcpyAsync(storage_->hostData(), storage_->deviceData(),
                                          sizeBytes_, cudaMemcpyDeviceToHost, stream_));
         checkCudaRuntime(cudaStreamSynchronize(stream_));
@@ -227,6 +233,10 @@ void *GpuTensor::hostData() const {
 
 GpuTensor &GpuTensor::setStream(cudaStream_t stream, bool owner) {
     if (ownsStream_ && stream_ && stream_ != stream) {
+        auto contextGuard = storage_->activateContext();
+        if (!contextGuard) {
+            throw std::runtime_error("failed to activate GPU tensor context");
+        }
         checkCudaRuntime(cudaStreamDestroy(stream_));
     }
     stream_ = stream;
@@ -236,7 +246,10 @@ GpuTensor &GpuTensor::setStream(cudaStream_t stream, bool owner) {
 }
 
 GpuTensor &GpuTensor::synchronize() {
-    video_pipeline::cuda::AutoDevice device(deviceId_);
+    auto contextGuard = storage_->activateContext();
+    if (!contextGuard) {
+        throw std::runtime_error("failed to activate GPU tensor context");
+    }
     checkCudaRuntime(cudaStreamSynchronize(stream_));
     return *this;
 }
@@ -282,7 +295,10 @@ GpuTensor &GpuTensor::release() {
     sizeBytes_ = 0;
     location_ = GpuDataLocation::UNINITIALIZED;
     if (ownsStream_ && stream_) {
-        video_pipeline::cuda::AutoDevice device(deviceId_);
+        auto contextGuard = storage_->activateContext();
+        if (!contextGuard) {
+            throw std::runtime_error("failed to activate GPU tensor context");
+        }
         checkCudaRuntime(cudaStreamDestroy(stream_));
     }
     ownsStream_ = false;

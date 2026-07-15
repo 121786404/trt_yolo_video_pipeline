@@ -5,12 +5,15 @@
 #include <memory>
 #include <vector>
 
+namespace video_pipeline::graph {
+class CudaPrimaryContext;
+}
+
 namespace video_pipeline::codec {
 
 class SoftwareEncoder final : public Encoder {
 public:
-    SoftwareEncoder(AVCodecID codec_id, int width, int height, int fps, int bitrate)
-        : Encoder(codec_id, width, height, fps, bitrate) {}
+    SoftwareEncoder(AVCodecID codec_id, int width, int height, int fps, int bitrate);
     ~SoftwareEncoder() override;
 
     bool open() override;
@@ -26,6 +29,8 @@ public:
     }
 
 private:
+    // The encoder can be opened, used and destroyed on different Node threads.
+    std::unique_ptr<video_pipeline::graph::CudaPrimaryContext> m_cuda_context;
     AvCodecContextPtr m_codec_ctx;
     SwsContextPtr     m_sws_ctx;
     AvFramePtr        m_yuv_frame = makeAvFrame();

@@ -1,5 +1,6 @@
 #include "SoftwareEncoder.h"
 
+#include "graph/cuda/core/CudaPrimaryContext.h"
 #include "graph/cuda/tools/cuda_tools.h"
 #include "utils/logger.h"
 
@@ -15,11 +16,19 @@ bool log_av_error(const char *operation, int code) {
 
 }  // namespace
 
+SoftwareEncoder::SoftwareEncoder(AVCodecID codec_id, int width, int height, int fps, int bitrate)
+    : Encoder(codec_id, width, height, fps, bitrate),
+      m_cuda_context(std::make_unique<video_pipeline::graph::CudaPrimaryContext>(0)) {}
+
 SoftwareEncoder::~SoftwareEncoder() {
     close();
 }
 
 bool SoftwareEncoder::open() {
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return false;
+    }
     const char *codec_name = nullptr;
     if (m_codec_id == AV_CODEC_ID_H264) {
         codec_name = "libx264";
@@ -97,6 +106,10 @@ bool SoftwareEncoder::encode(const video_pipeline::graph::GpuImage &image, AvPac
     if (!m_codec_ctx || !m_sws_ctx || !m_yuv_frame || !packet) {
         return false;
     }
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return false;
+    }
     if (image.format() != video_pipeline::graph::GpuPixelFormat::BGR8 || image.width() != m_width ||
         image.height() != m_height) {
         ErrorL << "SoftwareEncoder expects matching BGR8 GpuImage, got "
@@ -148,6 +161,10 @@ bool SoftwareEncoder::flush(AvPacketPtr &packet) {
     if (!m_codec_ctx || !packet) {
         return false;
     }
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return false;
+    }
     if (!m_eos_sent) {
         int ret = avcodec_send_frame(m_codec_ctx.get(), nullptr);
         if (ret < 0 && ret != AVERROR_EOF) {
@@ -167,6 +184,10 @@ bool SoftwareEncoder::flush(AvPacketPtr &packet) {
 }
 
 void SoftwareEncoder::close() {
+    auto context_guard = m_cuda_context->push();
+    if (!context_guard) {
+        return;
+    }
     m_sws_ctx.reset();
     m_yuv_frame.reset();
     m_bgr_host.clear();

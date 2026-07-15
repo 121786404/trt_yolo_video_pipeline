@@ -11,6 +11,7 @@
 #pragma once
 
 #include "Encoder.h"
+#include "graph/cuda/core/CudaPrimaryContext.h"
 
 #if defined(ENABLE_NVENC) && defined(__ILUVATAR__)
 #include <cuda.h>
@@ -62,8 +63,8 @@ private:
 private:
     int m_device_id;
 
-    CUcontext m_cu_ctx = nullptr;
-    CUEncode  m_enc    = nullptr;
+    std::unique_ptr<video_pipeline::graph::CudaPrimaryContext> m_cuda_context;
+    CUEncode  m_enc = nullptr;
 
     // 每实例独立非阻塞流：输入 DtoD/HtoD 与输出 DtoH 都走它（单线程，无并发，一条流足够）。
     CUstream m_stream = nullptr;

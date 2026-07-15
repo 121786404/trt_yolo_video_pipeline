@@ -24,6 +24,10 @@ GpuWorkspace::GpuWorkspace(int deviceId, cudaStream_t stream)
 }
 
 GpuWorkspace::~GpuWorkspace() {
+    auto contextGuard = storage_->activateContext();
+    if (!contextGuard) {
+        return;
+    }
     if (data_.pinned.ready) {
         cudaEventDestroy(data_.pinned.ready);
     }
@@ -90,6 +94,10 @@ void *GpuWorkspace::deviceData(size_t size, size_t alignment, bool zeroInitializ
 }
 
 void GpuWorkspace::ensureEvents() {
+    auto contextGuard = storage_->activateContext();
+    if (!contextGuard) {
+        throw std::runtime_error("failed to activate GPU workspace context");
+    }
     if (!data_.pinned.ready) {
         checkCudaRuntime(cudaEventCreateWithFlags(&data_.pinned.ready, cudaEventDisableTiming));
     }
@@ -99,12 +107,20 @@ void GpuWorkspace::ensureEvents() {
 }
 
 void GpuWorkspace::wait(cudaStream_t stream) {
+    auto contextGuard = storage_->activateContext();
+    if (!contextGuard) {
+        throw std::runtime_error("failed to activate GPU workspace context");
+    }
     ensureEvents();
     checkCudaRuntime(cudaStreamWaitEvent(stream, data_.pinned.ready, 0));
     checkCudaRuntime(cudaStreamWaitEvent(stream, data_.device.ready, 0));
 }
 
 void GpuWorkspace::recordReady(cudaStream_t stream) {
+    auto contextGuard = storage_->activateContext();
+    if (!contextGuard) {
+        throw std::runtime_error("failed to activate GPU workspace context");
+    }
     ensureEvents();
     checkCudaRuntime(cudaEventRecord(data_.pinned.ready, stream));
     checkCudaRuntime(cudaEventRecord(data_.device.ready, stream));

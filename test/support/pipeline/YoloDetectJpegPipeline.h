@@ -19,7 +19,8 @@ public:
                                     std::string              input_url,
                                     const video_pipeline::infer::Infer::ptr &trt_instance,
                                     std::string              jpeg_out_dir,
-                                    double                   jpeg_interval_sec = 1.0);
+                                    double                   jpeg_interval_sec = 1.0,
+                                    int                      device_id = 0);
 
 private:
     bool Init() override;
@@ -29,6 +30,7 @@ private:
     std::string       m_input_url;
     std::string       m_jpeg_out_dir;
     double            m_jpeg_interval_sec = 1.0;
+    int               m_device_id = 0;
 };
 
 }  // namespace video_pipeline::graph

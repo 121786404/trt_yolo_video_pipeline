@@ -1,3 +1,4 @@
+#include "graph/cuda/core/CudaPrimaryContext.h"
 #include "graph/cuda/core/GpuWorkspace.h"
 #include "graph/runtime/ProcessNode.h"
 #include "graph/infer/trt/RoiClassifierInfer.h"
@@ -49,12 +50,14 @@ RoiClassifierInfer::RoiClassifierInfer(std::string infer_name, int device_id, Ro
 
 RoiClassifierInfer::~RoiClassifierInfer() {
     stop();
+    auto context_guard = push_cuda_context();
     if (m_stream) {
         cudaStreamSynchronize(m_stream);
     }
     m_output_tensor.reset();
     m_input_tensor.reset();
     m_workspace.reset();
+    m_engine.reset();
     if (m_stream) {
         cudaStreamDestroy(m_stream);
         m_stream = nullptr;
@@ -68,6 +71,10 @@ bool RoiClassifierInfer::init() {
     }
     if (m_config.engine_path.empty()) {
         ErrorL << "RoiClassifierNode engine_path is empty";
+        return false;
+    }
+    auto context_guard = push_cuda_context();
+    if (!context_guard) {
         return false;
     }
     m_engine = video_pipeline::infer::TRTEngine::CreateShared(m_config.engine_path, m_device_id);

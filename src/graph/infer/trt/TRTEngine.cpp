@@ -9,6 +9,8 @@
 //
 
 #include "TRTEngine.h"
+#include "utils/logger.h"
+
 #include <fstream>
 #include <sstream>
 
@@ -45,7 +47,39 @@ static std::vector<uint8_t> load_file(const std::string &file) {
     return data;
 }
 
+TRTEngine::~TRTEngine() {
+    if (m_cuda_context) {
+        auto context_guard = push_cuda_context();
+        if (!context_guard) {
+            ErrorL << "Failed to activate CUDA context while destroying TensorRT engine";
+        }
+        m_context.reset();
+    } else {
+        m_context.reset();
+    }
+}
+
+bool TRTEngine::ensure_cuda_context() {
+    if (!m_cuda_context) {
+        m_cuda_context =
+            std::make_unique<video_pipeline::graph::CudaPrimaryContext>(m_device_id);
+    }
+    return m_cuda_context->valid();
+}
+
+video_pipeline::graph::CudaContextGuard TRTEngine::push_cuda_context() const {
+    return m_cuda_context ? m_cuda_context->push()
+                          : video_pipeline::graph::CudaContextGuard(nullptr);
+}
+
 bool TRTEngine::construct(const void *data, size_t size) {
+    if (!ensure_cuda_context()) {
+        return false;
+    }
+    auto context_guard = push_cuda_context();
+    if (!context_guard) {
+        return false;
+    }
     m_context = std::make_shared<EngineContext>();
     if (!m_context->construct(data, size)) {
         return false;
@@ -54,8 +88,24 @@ bool TRTEngine::construct(const void *data, size_t size) {
     return true;
 }
 bool TRTEngine::load(const std::string &file, int device_id) {
+    if (m_cuda_context && m_device_id != device_id) {
+        {
+            auto context_guard = push_cuda_context();
+            if (!context_guard) {
+                return false;
+            }
+            m_context.reset();
+        }
+        m_cuda_context.reset();
+    }
     m_device_id = device_id;
-    cudaSetDevice(device_id);
+    if (!ensure_cuda_context()) {
+        return false;
+    }
+    auto context_guard = push_cuda_context();
+    if (!context_guard) {
+        return false;
+    }
     auto data = load_file(file);
     if (data.empty()) {
         logMessage(__FILE__, __LINE__,
@@ -66,6 +116,10 @@ bool TRTEngine::load(const std::string &file, int device_id) {
     return this->construct(data.data(), data.size());
 }
 void TRTEngine::setup() {
+    auto context_guard = push_cuda_context();
+    if (!context_guard || !m_context) {
+        return;
+    }
     auto engine     = this->m_context->m_engine;
     int  nbBindings = engine->getNbIOTensors();
 
@@ -97,6 +151,10 @@ int TRTEngine::index(const std::string &name) {
 }
 
 bool TRTEngine::forward(const TensorBindings &named_bindings, cudaStream_t stream) {
+    auto context_guard = push_cuda_context();
+    if (!context_guard || !m_context) {
+        return false;
+    }
     // 按名字登记每个 IO tensor 的显存地址，与 IO 顺序无关
     auto context = this->m_context->m_context;
     for (const auto &kv : named_bindings) {
@@ -112,6 +170,10 @@ std::vector<int> TRTEngine::run_dims(const std::string &name) {
 }
 
 std::vector<int> TRTEngine::run_dims(int ibinding) {
+    auto context_guard = push_cuda_context();
+    if (!context_guard || !m_context) {
+        return {};
+    }
     auto dim = this->m_context->m_context->getTensorShape(binding_name(ibinding));
     return std::vector<int>(dim.d, dim.d + dim.nbDims);
 }
@@ -121,15 +183,27 @@ std::vector<int> TRTEngine::static_dims(const std::string &name) {
 }
 
 std::vector<int> TRTEngine::static_dims(int ibinding) {
+    auto context_guard = push_cuda_context();
+    if (!context_guard || !m_context) {
+        return {};
+    }
     auto dim = this->m_context->m_engine->getTensorShape(binding_name(ibinding));
     return std::vector<int>(dim.d, dim.d + dim.nbDims);
 }
 
 int TRTEngine::num_bindings() {
+    auto context_guard = push_cuda_context();
+    if (!context_guard || !m_context) {
+        return 0;
+    }
     return this->m_context->m_engine->getNbIOTensors();
 }
 
 bool TRTEngine::is_input(int ibinding) {
+    auto context_guard = push_cuda_context();
+    if (!context_guard || !m_context) {
+        return false;
+    }
     return this->m_context->m_engine->getTensorIOMode(binding_name(ibinding)) ==
            nvinfer1::TensorIOMode::kINPUT;
 }
@@ -139,6 +213,10 @@ bool TRTEngine::set_run_dims(const std::string &name, const std::vector<int64_t>
 }
 
 bool TRTEngine::set_run_dims(int ibinding, const std::vector<int64_t> &dims) {
+    auto context_guard = push_cuda_context();
+    if (!context_guard || !m_context) {
+        return false;
+    }
     nvinfer1::Dims d;
     d.nbDims = (int)dims.size();
     for (size_t i = 0; i < dims.size(); ++i) {
@@ -152,6 +230,10 @@ int TRTEngine::numel(const std::string &name) {
 }
 
 int TRTEngine::numel(int ibinding) {
+    auto context_guard = push_cuda_context();
+    if (!context_guard || !m_context) {
+        return 0;
+    }
     auto dim = this->m_context->m_context->getTensorShape(binding_name(ibinding));
     return std::accumulate(dim.d, dim.d + dim.nbDims, 1, std::multiplies<int>());
 }
@@ -161,10 +243,18 @@ DType TRTEngine::dtype(const std::string &name) {
 }
 
 DType TRTEngine::dtype(int ibinding) {
+    auto context_guard = push_cuda_context();
+    if (!context_guard || !m_context) {
+        return DType::FLOAT;
+    }
     return (DType)this->m_context->m_engine->getTensorDataType(binding_name(ibinding));
 }
 
 bool TRTEngine::has_dynamic_dim() {
+    auto context_guard = push_cuda_context();
+    if (!context_guard || !m_context) {
+        return false;
+    }
     // check if any input or output bindings have dynamic shapes
     int numBindings = this->m_context->m_engine->getNbIOTensors();
     for (int i = 0; i < numBindings; ++i) {
@@ -179,6 +269,10 @@ bool TRTEngine::has_dynamic_dim() {
 }
 
 void TRTEngine::print() {
+    auto context_guard = push_cuda_context();
+    if (!context_guard || !m_context) {
+        return;
+    }
     logMessage(__FILE__, __LINE__, "Infer %p [%s]", this,
                has_dynamic_dim() ? "DynamicShape" : "StaticShape");
 
@@ -220,6 +314,10 @@ int TRTEngine::get_device_id() const {
     return m_device_id;
 }
 void TRTEngine::set_device_id(int device_id) {
+    if (m_cuda_context && device_id != m_device_id) {
+        ErrorL << "Cannot change TensorRT device after the CUDA context is initialized";
+        return;
+    }
     m_device_id = device_id;
 }
 

@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,12 +27,21 @@ public:
     explicit MultipleInferenceInstances(const std::string &infer_name,
                                         std::vector<int>   device_list,
                                         Args &&...args) {
+        if (device_list.empty()) {
+            throw std::invalid_argument("MultipleInferenceInstances requires at least one device");
+        }
         m_infer_name = infer_name;
-        for (auto &device_id : device_list) {
+        m_device_id_list.reserve(device_list.size());
+        m_infer_list.reserve(device_list.size());
+        for (const auto device_id : device_list) {
             m_device_id_list.push_back(device_id);
             m_infer_list.push_back(std::make_shared<INFER_INSTANCE>(infer_name, device_id,
                                                                     std::forward<Args>(args)...));
         }
+    }
+
+    ~MultipleInferenceInstances() override {
+        stop();
     }
 
     video_pipeline::graph::BaseData::ptr commit(const video_pipeline::graph::BaseData::ptr &data) override {
@@ -39,11 +49,15 @@ public:
     }
 
     void stop_accepting() override {
-        for (auto &inst : m_infer_list) inst->stop_accepting();
+        for (auto &inst : m_infer_list) {
+            inst->stop_accepting();
+        }
     }
 
     void stop() override {
-        for (auto &inst : m_infer_list) inst->stop();
+        for (auto &inst : m_infer_list) {
+            inst->stop();
+        }
     }
 
     bool init() {
@@ -55,16 +69,15 @@ public:
     }
 
 private:
-    int get_infer_index() {
-        m_infer_index = (m_infer_index + 1) % m_infer_list.size();
-        return m_infer_index;
+    size_t get_infer_index() {
+        return m_next_infer_index.fetch_add(1, std::memory_order_relaxed) % m_infer_list.size();
     }
 
 private:
     std::vector<std::shared_ptr<INFER_INSTANCE>> m_infer_list;
     std::vector<int>                             m_device_id_list;
-    std::atomic_int m_infer_index{0};  // 当前使用的推理设备索引
-    std::string     m_infer_name;
+    std::atomic_size_t m_next_infer_index{0};
+    std::string        m_infer_name;
 };
 
 }  // namespace video_pipeline::infer

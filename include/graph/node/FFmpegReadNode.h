@@ -38,7 +38,8 @@ public:
      */
     explicit FFmpegReadNode(const std::string &name,
                             std::string        open_source,
-                            bool               cycle = true);
+                            bool               cycle = true,
+                            int                device_id = 0);
 
     /**
      *
@@ -51,18 +52,21 @@ public:
                             std::string        open_source,
                             bool               use_hardware_decoder,
                             bool               cycle,
-                            FFmpegReadOutputFormat output_format = FFmpegReadOutputFormat::NV12);
+                            FFmpegReadOutputFormat output_format = FFmpegReadOutputFormat::NV12,
+                            int                device_id = 0);
 
     ~FFmpegReadNode() override;
 
     static FFmpegReadNode::ptr CreateShared(const std::string &name,
                                             std::string        open_source,
-                                            bool               cycle = false);
+                                            bool               cycle = false,
+                                            int                device_id = 0);
 
     static FFmpegReadNode::ptr CreateShared(const std::string &name,
                                             std::string        open_source,
                                             bool               use_hardware_decoder,
-                                            bool               cycle);
+                                            bool               cycle,
+                                            int                device_id = 0);
 
     bool Init() override;
     bool Reconnect();
@@ -86,6 +90,7 @@ private:
     bool        m_cycle  = false;  // 如果是文件，是否循环读取
     bool m_use_hardware_decoder = true;
     FFmpegReadOutputFormat m_output_format = FFmpegReadOutputFormat::NV12;
+    int m_device_id = 0;
 
     // 硬件解码缩放目标尺寸(0=不缩放)及低延迟，传给解码器 open()
     int  m_target_width  = 0;

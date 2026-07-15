@@ -5,6 +5,8 @@
 // are project-specific to avoid ABI and symbol conflicts with nvcv/cvcuda.
 #pragma once
 
+#include "graph/cuda/core/CudaPrimaryContext.h"
+
 #include <cuda_runtime.h>
 
 #include <cstddef>
@@ -61,6 +63,7 @@ public:
     void setStream(cudaStream_t stream) { stream_ = stream; }
     cudaStream_t stream() const { return stream_; }
     int deviceId() const { return deviceId_; }
+    CudaContextGuard activateContext() const;
 
     void *deviceData() const { return device_; }
     void *hostData() const { return host_; }
@@ -69,6 +72,9 @@ public:
 
 private:
     int deviceId_ = 0;
+    // The allocation context must outlive every pointer, including frames that
+    // remain in graph queues after the producing codec has stopped.
+    std::shared_ptr<CudaPrimaryContext> context_;
     cudaStream_t stream_ = nullptr;
 
     void *host_ = nullptr;

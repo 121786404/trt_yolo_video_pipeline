@@ -11,6 +11,8 @@
 #include <string>
 
 namespace video_pipeline::graph {
+class CudaContextGuard;
+class CudaPrimaryContext;
 class Node;
 class ThreadSaveQueue;
 }
@@ -37,11 +39,15 @@ public:
     void stop() override;
 
 protected:
+    video_pipeline::graph::CudaContextGuard push_cuda_context() const;
+
     virtual void pre_process(video_pipeline::graph::BatchData::ptr &batch_data) {}
     virtual void post_process(video_pipeline::graph::BatchData::ptr &batch_data) {}
     virtual void infer_process(video_pipeline::graph::BatchData::ptr &batch_data) {}
 
 protected:
+    // Declared before CUDA-backed resources so the retained primary context is released last.
+    std::unique_ptr<video_pipeline::graph::CudaPrimaryContext> m_cuda_context;
     std::shared_ptr<video_pipeline::graph::Node>            m_infer_node;
     std::shared_ptr<video_pipeline::graph::ThreadSaveQueue> m_input_queue;   // 推理入队 BLOCK 队列
     std::atomic<bool>                m_stopping{false};

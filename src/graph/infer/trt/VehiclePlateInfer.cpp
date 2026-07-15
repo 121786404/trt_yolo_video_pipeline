@@ -1,3 +1,4 @@
+#include "graph/cuda/core/CudaPrimaryContext.h"
 #include "graph/cuda/core/GpuWorkspace.h"
 #include "graph/runtime/ProcessNode.h"
 #include "graph/infer/trt/VehiclePlateInfer.h"
@@ -62,6 +63,7 @@ VehiclePlateInfer::VehiclePlateInfer(std::string infer_name, int device_id, Vehi
 
 VehiclePlateInfer::~VehiclePlateInfer() {
     stop();
+    auto context_guard = push_cuda_context();
     if (m_stream) {
         cudaStreamSynchronize(m_stream);
     }
@@ -71,6 +73,8 @@ VehiclePlateInfer::~VehiclePlateInfer() {
     m_det_input_tensor.reset();
     m_rec_workspace.reset();
     m_det_workspace.reset();
+    m_rec_engine.reset();
+    m_det_engine.reset();
     if (m_stream) {
         cudaStreamDestroy(m_stream);
         m_stream = nullptr;
@@ -129,6 +133,10 @@ bool VehiclePlateInfer::init() {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_initialized) {
         return true;
+    }
+    auto context_guard = push_cuda_context();
+    if (!context_guard) {
+        return false;
     }
     if (!init_engine(m_det_engine, m_config.det_engine_path, m_det_input_name, m_det_output_name,
                      m_det_input_shape, m_det_output_shape, m_det_output_dtype)) {

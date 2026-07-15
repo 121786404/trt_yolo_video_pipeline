@@ -23,7 +23,8 @@ class JpegSaveNode : public video_pipeline::graph::Node {
 public:
     typedef std::shared_ptr<JpegSaveNode> ptr;
 
-    explicit JpegSaveNode(std::string name, std::string out_dir, double interval_sec = 1.0);
+    explicit JpegSaveNode(std::string name, std::string out_dir,
+                          double interval_sec = 1.0, int device_id = 0);
     ~JpegSaveNode() override;
 
 private:

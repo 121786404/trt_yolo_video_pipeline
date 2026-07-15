@@ -84,14 +84,13 @@ bool FFmpegOutputNode::write_packet(std::shared_ptr<AVPacket> &packet) {
 
 FFmpegOutputNode::~FFmpegOutputNode() {
     Stop();
-    finish();
-    stop_file();
+    shutdown();
 }
 
 video_pipeline::graph::BaseData::ptr FFmpegOutputNode::sink_event(video_pipeline::graph::BaseData::ptr event) {
     auto control = std::dynamic_pointer_cast<video_pipeline::graph::ControlData>(event);
     if (control && control->get_control_type() == video_pipeline::graph::ControlType::EOS) {
-        if (!finish() || !stop_file()) {
+        if (!shutdown()) {
             return nullptr;
         }
     }
@@ -127,6 +126,18 @@ bool FFmpegOutputNode::stop_file() {
     m_file_stopped = true;
     return true;
 }
+
+bool FFmpegOutputNode::shutdown() {
+    bool success = finish();
+    success = stop_file() && success;
+    if (m_encoder) {
+        m_encoder->close();
+        m_encoder.reset();
+    }
+    m_enmux.reset();
+    return success;
+}
+
 FFmpegOutputNode::ptr FFmpegOutputNode::CreateShared(std::string        name,
                                                      const std::string &open_source,
                                                      int                from_width,
@@ -192,8 +203,7 @@ bool FFmpegOutputNode::Init() {
 }
 
 bool FFmpegOutputNode::Reconnect() {
-    m_encoder.reset();
-    m_enmux.reset();
+    shutdown();
     m_encoder_finished = false;
     m_file_stopped = false;
     return Init();

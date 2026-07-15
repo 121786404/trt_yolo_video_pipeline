@@ -79,6 +79,7 @@ private:
     video_pipeline::graph::BaseData::ptr sink_event(video_pipeline::graph::BaseData::ptr event) override;
     bool finish();
     bool stop_file();
+    bool shutdown();
     bool write_packet(std::shared_ptr<AVPacket> &packet);
 
 protected:

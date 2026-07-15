@@ -16,12 +16,14 @@ YoloDetectJpegPipeline::YoloDetectJpegPipeline(std::string              task_nam
                                                std::string              input_url,
                                                const video_pipeline::infer::Infer::ptr &trt_instance,
                                                std::string              jpeg_out_dir,
-                                               double                   jpeg_interval_sec)
+                                               double                   jpeg_interval_sec,
+                                               int                      device_id)
     : Pipeline(std::move(task_name)),
       m_yolo_infer(trt_instance),
       m_input_url(std::move(input_url)),
       m_jpeg_out_dir(std::move(jpeg_out_dir)),
-      m_jpeg_interval_sec(jpeg_interval_sec) {}
+      m_jpeg_interval_sec(jpeg_interval_sec),
+      m_device_id(device_id) {}
 
 bool YoloDetectJpegPipeline::Init() {
     if (m_initialized) {
@@ -34,8 +36,8 @@ bool YoloDetectJpegPipeline::Init() {
     }
 
     // 解码：NVDEC 硬解，输出 GPU NV12。cycle=true 循环播放(短视频也能持续跑)。
-    auto read_node = std::make_shared<video_pipeline::graph::FFmpegReadNode>("read_" + m_task_name, m_input_url,
-                                                            /*cycle=*/true);
+    auto read_node = std::make_shared<video_pipeline::graph::FFmpegReadNode>(
+        "read_" + m_task_name, m_input_url, /*cycle=*/true, m_device_id);
     ASSERT_INIT(read_node->Init());
 
     // 推理
@@ -43,11 +45,13 @@ bool YoloDetectJpegPipeline::Init() {
     trt_node->set_yolo_infer(m_yolo_infer);
 
     // OSD：cuOSD 在 GPU NV12 上画框/文字
-    auto draw_node = std::make_shared<video_pipeline::graph::ImageDrawNode>("draw_" + m_task_name);
+    auto draw_node = std::make_shared<video_pipeline::graph::ImageDrawNode>(
+        "draw_" + m_task_name, m_device_id);
 
     // NVJPEG 抽帧存图：每路一个实例，每 m_jpeg_interval_sec 秒存 1 帧(已画框)
     auto jpeg_node =
-        std::make_shared<video_pipeline::graph::JpegSaveNode>(m_task_name, m_jpeg_out_dir, m_jpeg_interval_sec);
+        std::make_shared<video_pipeline::graph::JpegSaveNode>(
+            m_task_name, m_jpeg_out_dir, m_jpeg_interval_sec, m_device_id);
 
     // 解码快于推理时丢帧静默处理，避免默认回调海量日志吃 CPU。
     read_node->set_buffer_over_cb([](std::string, int, std::string) -> int { return 0; });

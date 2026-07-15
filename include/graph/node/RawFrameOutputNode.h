@@ -17,6 +17,8 @@ struct AVStream;
 
 namespace video_pipeline::graph {
 
+class CudaPrimaryContext;
+
 class RawFrameOutputNode : public video_pipeline::graph::Node {
 public:
     using ptr = std::shared_ptr<RawFrameOutputNode>;
@@ -42,6 +44,7 @@ private:
     void nv12_to_i420(const uint8_t *nv12, uint8_t *i420) const;
 
 private:
+    std::unique_ptr<CudaPrimaryContext> m_cuda_context;
     std::string m_output_path;
     int         m_width      = 0;
     int         m_height     = 0;
