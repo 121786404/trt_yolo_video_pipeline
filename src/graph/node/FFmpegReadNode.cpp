@@ -40,7 +40,7 @@ FFmpegReadNode::FFmpegReadNode(const std::string &name,
 void FFmpegReadNode::worker() {
     int frame_index = 0;
 
-    // corex 是无 parser 解码器：必须从 I 帧(带 SPS/PPS)开始喂，否则解码器无法初始化
+    // 硬件解码必须从 I 帧(带 SPS/PPS)开始喂，否则解码器无法初始化
     // (不触发分辨率回调、cuvidMapVideoFrame 永久阻塞、一帧不出)。而 mp4 的探测
     // (avformat_find_stream_info)会吃掉开头若干包，导致第一个可读包往往是 P 帧。
     // 故在拿到第一个关键帧之前丢弃所有包(av_read_frame 已在 AVPacket 上标好 AV_PKT_FLAG_KEY)。

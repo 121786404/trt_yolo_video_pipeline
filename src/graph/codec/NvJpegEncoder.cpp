@@ -1,7 +1,7 @@
 //
 // 基于 NVJPEG 的硬件 JPEG 编码器实现：把 GPU 上的 NV12 帧编码成 jpg 字节流。
 //  - 原生 NV    : nvjpegEncode + NVJPEG_INPUT_NV12 直送 NV12。
-//  - Iluvatar Corex : 构造时 cujpegEncoderParamsSetFrameFormat(params, 1) 声明输入为 NV12(半平面)，
+//  - Iluvatar Corex : 构造时 IxjpegEncoderParamsSetFrameFormat(params, 1) 声明输入为 NV12(半平面)，
 //                     之后 nvjpegEncodeYUV 即可直接编码交错 NV12(对齐官方 pyixjpeg SDK 的用法)。
 //
 #include "NvJpegEncoder.h"
@@ -10,7 +10,7 @@
 #include "utils/logger.h"
 
 #if defined(__ILUVATAR__)
-#include <ixjpeg.h>  // cujpegEncoderParamsSetFrameFormat(params, 1=NV12)
+#include <IX/ixjpeg/ixjpeg.h>  // IxjpegEncoderParamsSetFrameFormat(params, 1=NV12)
 #endif
 
 namespace video_pipeline::codec {
@@ -45,7 +45,7 @@ NvJpegEncoder::NvJpegEncoder(int device_id) : m_cuda_context(device_id) {
 #if defined(__ILUVATAR__)
     // 声明 YUV 输入平面排布为 NV12(半平面, 交错UV)：0=planar / 1=NV12 / 2=NV21。
     // 之后 nvjpegEncodeYUV 即可直接编码交错 NV12(对齐官方 pyixjpeg SDK)。
-    cujpegEncoderParamsSetFrameFormat(m_params, 1, m_stream);
+    IxjpegEncoderParamsSetFrameFormat(m_params, 1, m_stream);
 #endif
     m_ok = true;
 }
@@ -96,7 +96,7 @@ bool NvJpegEncoder::encode_nv12(const video_pipeline::graph::GpuImage &image, st
     img.channel[1] = uv.basePtr;
     img.pitch[1]   = static_cast<size_t>(uv.rowStride);
 #if defined(__ILUVATAR__)
-    // corex: 构造时已 cujpegEncoderParamsSetFrameFormat(NV12)，直接编码交错 NV12
+    // corex: 构造时已 IxjpegEncoderParamsSetFrameFormat(NV12)，直接编码交错 NV12
     NVJPEG_CHECK(nvjpegEncodeYUV(m_handle, m_state, m_params, &img, NVJPEG_CSS_420,
                                  image.width(), image.height(),
                                  m_stream),

@@ -5,7 +5,7 @@
 # 两平台通吃，平台差异全部由本脚本通过 -D 注入：
 #   - 推理      : TensorRT -> IxRT(ixrt/ixrt_plugin/ixrtonnxparser)，头/库走 /usr/local/corex
 #   - CUDA/.cu  : CUDA_TOOLKIT_ROOT_DIR=/usr/local/corex(自带 nvcc 包装器 + cudart/cublas/cudnn)
-#   - 视频解码  : corex nvviddec(IxDecoder，无 parser 轮询模型) + libnvcuvid
+#   - 视频解码  : corex nvviddec(IxDecoder，parser 回调 + 异步 map) + libnvcuvid
 #   - 图像编码  : corex libnvjpeg(NVJPEG 关键帧)
 #   - 视频编码  : corex 无 NVENC -> 关闭(录制/推流类用例不构建)
 # 构建配置：Release + ENABLE_COREX/TEST/TRITON/NVENC=ON。

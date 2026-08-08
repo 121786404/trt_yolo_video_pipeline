@@ -1,8 +1,6 @@
 //
-// Iluvatar Corex 硬件解码实现(corex nvviddec)。输出 GPU NV12。
-// 模型: 无 parser，直接把 Annex-B 整帧码流喂 cuvidDecodePicture，再轮询 cuvidMapVideoFrame 取帧。
-// 参考实现: iluvatarpipeline 的 IluvatarVideoDecoder(把其 send/get 双线程模型折叠为同步喂+轮询，
-// 因为 FFmpegReadNode 本身已在独立 worker 线程里循环调用 decode()+get_frame())。
+// Iluvatar Corex 硬件解码实现(corex nvviddec)。parser 同步拆包并回调提交 picture，
+// 后台 map 线程独立获取 GPU NV12 帧。
 //
 #include "IxDecoder.h"
 
@@ -12,6 +10,7 @@
 #include "graph/cuda/tools/CudaCheck.h"
 #include "graph/codec/SafeAVFormat.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -66,8 +65,10 @@ bool IxDecoder::open(const Config &config) {
     }
     m_full_range = config.full_range;
     if (config.codec_id == AV_CODEC_ID_H264) {
+        m_codec = cudaVideoCodec_H264;
         m_bitformat = 0;  // STD_AVC
     } else if (config.codec_id == AV_CODEC_ID_HEVC) {
+        m_codec = cudaVideoCodec_HEVC;
         m_bitformat = 12;  // STD_HEVC
     } else {
         ErrorL << "IxDecoder 仅支持 H264/HEVC，codec_id=" << config.codec_id;
@@ -97,7 +98,7 @@ bool IxDecoder::open(const Config &config) {
         CUVIDCALLBACK cb;
         std::memset(&cb, 0, sizeof(cb));
         cb.pOnStreamChanged = OnStreamChangedCallback;
-        cuvidRegisterCallback(&m_decoder, this, &cb);  // userData=this，回调里记录 display_area 显示高
+        r = cuvidRegisterCallback(&m_decoder, this, &cb);
     }
     if (r != CUDA_SUCCESS || !m_decoder) {
         const char *es = nullptr;
@@ -105,18 +106,40 @@ bool IxDecoder::open(const Config &config) {
         ErrorL << "cuvidCreateDecoder failed (" << (int)r << " " << (es ? es : "?") << ")";
         return false;
     }
+
+    CUVIDPARSERPARAMS pp{};
+    pp.CodecType              = m_codec;
+    pp.ulMaxNumDecodeSurfaces = 8;
+    pp.ulMaxDisplayDelay      = config.low_latency ? 0 : 2;
+    pp.pUserData              = this;
+    pp.pfnSequenceCallback    = handle_sequence;
+    pp.pfnDecodePicture       = handle_decode;
+    pp.pfnDisplayPicture      = handle_display;
+    r = cuvidCreateVideoParser(&m_parser, &pp);
+    if (r != CUDA_SUCCESS || !m_parser) {
+        ErrorL << "cuvidCreateVideoParser failed (" << static_cast<int>(r) << ")";
+        cuvidDestroyDecoder(m_decoder);
+        m_decoder = nullptr;
+        return false;
+    }
+
     m_opened = true;
     m_stop.store(false);
+    m_decoder_eos_from_parser.store(false);
+    m_width = 0;
+    m_height = 0;
+    m_disp_h.store(0);
     {
         std::lock_guard<std::mutex> lk(m_mtx);
         m_num_submitted_frames = 0;
         m_num_output_frames    = 0;
+        m_parser_pts.clear();
         m_pending_pts.clear();
         m_eos_sent = false;
         m_drained  = false;
     }
     m_map_thread = std::thread([this]() { this->map_loop(); });  // 后台取帧
-    InfoL << "corex NVDEC(IxDecoder) 就绪 bitFormat=" << m_bitformat;
+    InfoL << "corex NVDEC(IxDecoder) parser 就绪 bitFormat=" << m_bitformat;
     return true;
 }
 
@@ -134,6 +157,10 @@ void IxDecoder::close() {
             if (!context_guard) {
                 return;
             }
+            if (m_parser) {
+                cuvidDestroyVideoParser(m_parser);
+                m_parser = nullptr;
+            }
             if (m_decoder) {
                 cuvidDestroyDecoder(m_decoder);
                 m_decoder = nullptr;
@@ -143,6 +170,8 @@ void IxDecoder::close() {
             }
             std::queue<Frame> empty;
             std::swap(m_frames, empty);
+            m_parser_pts.clear();
+            m_pending_pts.clear();
             m_nv12_pool.clear();
             if (m_stream) {
                 cudaStreamDestroy(m_stream);
@@ -154,6 +183,66 @@ void IxDecoder::close() {
         m_map_thread.join();
     }
     m_opened = false;
+}
+
+int IxDecoder::handle_sequence(void *user, CUVIDEOFORMAT *fmt) {
+    return static_cast<IxDecoder *>(user)->on_sequence(fmt);
+}
+
+int IxDecoder::handle_decode(void *user, CUVIDPICPARAMS *pic) {
+    return static_cast<IxDecoder *>(user)->on_decode(pic);
+}
+
+int IxDecoder::handle_display(void *user, CUVIDPARSERDISPINFO *disp) {
+    return static_cast<IxDecoder *>(user)->on_display(disp);
+}
+
+int IxDecoder::on_sequence(CUVIDEOFORMAT *) {
+    // Corex 的 parser format 是占位结构；decoder 已按 open() 的 codec 配置创建。
+    return 1;
+}
+
+int IxDecoder::on_decode(CUVIDPICPARAMS *pic) {
+    if (!pic || !m_decoder) {
+        return 0;
+    }
+
+    const bool eos = pic->eos != 0 || !pic->pBitstreamData || pic->nBitstreamDataLen == 0;
+    if (eos) {
+        pic->eos = 1;
+    }
+    int64_t pts = static_cast<int64_t>(pic->timestamp);
+    if (!eos) {
+        std::lock_guard<std::mutex> lk(m_mtx);
+        if (!m_parser_pts.empty()) {
+            pts = m_parser_pts.front();
+            m_parser_pts.pop_front();
+        }
+        pic->timestamp = static_cast<CUvideotimestamp>(pts);
+        m_pending_pts.insert(pts);
+        ++m_num_submitted_frames;
+    }
+
+    if (!decode_picture(pic, "cuvidDecodePicture(parser callback)")) {
+        if (!eos) {
+            std::lock_guard<std::mutex> lk(m_mtx);
+            auto it = m_pending_pts.find(pts);
+            if (it != m_pending_pts.end()) {
+                m_pending_pts.erase(it);
+            }
+            --m_num_submitted_frames;
+        }
+        return 0;
+    }
+    if (eos) {
+        m_decoder_eos_from_parser.store(true);
+    }
+    return 1;
+}
+
+int IxDecoder::on_display(CUVIDPARSERDISPINFO *) {
+    // Corex 输出仍由无 picture index 的 cuvidMapVideoFrame 后台线程获取。
+    return 1;
 }
 
 void IxDecoder::map_loop() {
@@ -261,8 +350,26 @@ void IxDecoder::map_loop() {
     }
 }
 
+bool IxDecoder::decode_picture(CUVIDPICPARAMS *pic, const char *label) {
+    int tries = 0;
+    CUresult r;
+    while ((r = cuvidDecodePicture(m_decoder, pic)) == CUDA_ERROR_NOT_READY) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (++tries > 1000) {
+            break;
+        }
+    }
+    if (r != CUDA_SUCCESS) {
+        const char *es = nullptr;
+        cuGetErrorString(r, &es);
+        ErrorL << label << " failed (" << static_cast<int>(r) << " " << (es ? es : "?") << ")";
+        return false;
+    }
+    return true;
+}
+
 bool IxDecoder::submit(const uint8_t *data, size_t size, int64_t pts) {
-    if (!m_decoder) {
+    if (!m_parser) {
         return false;
     }
     auto context_guard = m_cuda_context->push();
@@ -270,75 +377,46 @@ bool IxDecoder::submit(const uint8_t *data, size_t size, int64_t pts) {
         return false;
     }
 
-    CUVIDPICPARAMS pic;
-    std::memset(&pic, 0, sizeof(pic));
-    pic.pBitstreamData    = const_cast<uint8_t *>(data);
-    pic.nBitstreamDataLen = (unsigned int)size;
-    pic.timestamp         = (CUvideotimestamp)pts;
-    pic.eos               = (!data || size == 0) ? 1u : 0u;
-
-    {
+    if (data && size > 0) {
         std::lock_guard<std::mutex> lk(m_mtx);
-        m_pending_pts.insert(pts);
-        ++m_num_submitted_frames;
+        m_parser_pts.push_back(pts);
     }
 
-    int      tries = 0;
-    CUresult r;
-    while ((r = cuvidDecodePicture(m_decoder, &pic)) == CUDA_ERROR_NOT_READY) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        if (++tries > 1000) {
-            ErrorL << "cuvidDecodePicture 持续 NOT_READY，放弃本包";
-            break;
-        }
-    }
-
-    // 取帧由后台 map_loop 线程负责；guard 在返回时恢复调用线程原 context。
+    CUVIDSOURCEDATAPACKET packet{};
+    packet.payload = const_cast<uint8_t *>(data);
+    packet.payload_size = static_cast<unsigned long>(size);
+    CUresult r = cuvidParseVideoData(m_parser, &packet);
     if (r != CUDA_SUCCESS) {
-        {
+        if (data && size > 0) {
             std::lock_guard<std::mutex> lk(m_mtx);
-            auto pts_it = m_pending_pts.find(pts);
-            if (pts_it != m_pending_pts.end()) {
-                m_pending_pts.erase(pts_it);
+            auto it = std::find(m_parser_pts.begin(), m_parser_pts.end(), pts);
+            if (it != m_parser_pts.end()) {
+                m_parser_pts.erase(it);
             }
-            --m_num_submitted_frames;
         }
-        const char *es = nullptr;
-        cuGetErrorString(r, &es);
-        ErrorL << "cuvidDecodePicture failed (" << (int)r << " " << (es ? es : "?") << ")";
+        ErrorL << "cuvidParseVideoData failed (" << static_cast<int>(r) << ")";
         return false;
     }
     return true;
 }
 
 bool IxDecoder::send_eos() {
-    if (!m_decoder) {
+    if (!m_parser || !m_decoder) {
         return false;
     }
-    auto context_guard = m_cuda_context->push();
-    if (!context_guard) {
+    if (!submit(nullptr, 0, 0)) {
         return false;
     }
-
-    // 送 EOS 空包冲刷延迟帧
-    CUVIDPICPARAMS pic;
-    std::memset(&pic, 0, sizeof(pic));
-    pic.pBitstreamData    = nullptr;
-    pic.nBitstreamDataLen = 0;
-    pic.timestamp         = 0;
-    pic.eos               = 1;
-
-    int tries = 0;
-    CUresult r;
-    while ((r = cuvidDecodePicture(m_decoder, &pic)) == CUDA_ERROR_NOT_READY) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        if (++tries > 1000) {
-            break;
+    if (!m_decoder_eos_from_parser.load()) {
+        auto context_guard = m_cuda_context->push();
+        if (!context_guard) {
+            return false;
         }
-    }
-    if (r != CUDA_SUCCESS) {
-        ErrorL << "cuvidDecodePicture(EOS) failed, result=" << static_cast<int>(r);
-        return false;
+        CUVIDPICPARAMS pic{};
+        pic.eos = 1;
+        if (!decode_picture(&pic, "cuvidDecodePicture(EOS)")) {
+            return false;
+        }
     }
     {
         std::lock_guard<std::mutex> lk(m_mtx);
